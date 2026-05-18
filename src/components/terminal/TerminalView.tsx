@@ -18,6 +18,7 @@ interface TerminalViewProps {
   onInputReady?: (sendInput: ((data: string) => void) | null) => void;
   fontSize?: number;
   disableStdin?: boolean;
+  bufferImeInput?: boolean;
 }
 
 const TOUCH_TAP_THRESHOLD_PX = 10;
@@ -33,6 +34,7 @@ export default function TerminalView({
   onInputReady,
   fontSize = 14,
   disableStdin = false,
+  bufferImeInput = false,
 }: TerminalViewProps) {
   const { socket: fallbackSocket, connected: fallbackConnected } = useSocket();
   const { theme } = useTheme();
@@ -92,7 +94,11 @@ export default function TerminalView({
     let resizeObserver: ResizeObserver | null = null;
     let termDataDisposable: { dispose(): void } | null = null;
     let detachTouchHandlers: (() => void) | null = null;
+    let detachImeHandlers: (() => void) | null = null;
     let detachWebglLossListener: (() => void) | null = null;
+    let imeComposing = false;
+    let lastImeCommit = "";
+    let lastImeCommitAt = 0;
 
     setReady(false);
     setWebglState("idle");
@@ -143,6 +149,13 @@ export default function TerminalView({
 
     const sendInput = (data: string) => {
       socket.emit("terminal-data", data);
+    };
+
+    const shouldSuppressInputData = (data: string) => {
+      if (!bufferImeInput) return false;
+      if (imeComposing) return true;
+      if (!lastImeCommit) return false;
+      return data === lastImeCommit && Date.now() - lastImeCommitAt < 250;
     };
 
     const getArrowSequence = (
@@ -279,6 +292,43 @@ export default function TerminalView({
       };
     };
 
+    const bindImeCompositionBuffer = (
+      term: import("@xterm/xterm").Terminal,
+    ) => {
+      if (!bufferImeInput) return null;
+      const helper = term.element?.querySelector<HTMLTextAreaElement>(
+        ".xterm-helper-textarea",
+      );
+      if (!helper) return null;
+
+      const onCompositionStart = () => {
+        imeComposing = true;
+      };
+
+      const onCompositionEnd = (event: CompositionEvent) => {
+        const composedText = event.data || helper.value;
+        imeComposing = false;
+        helper.value = "";
+        if (!composedText) return;
+
+        lastImeCommit = composedText;
+        lastImeCommitAt = Date.now();
+        sendInput(composedText);
+      };
+
+      helper.addEventListener("compositionstart", onCompositionStart, true);
+      helper.addEventListener("compositionend", onCompositionEnd, true);
+
+      return () => {
+        helper.removeEventListener(
+          "compositionstart",
+          onCompositionStart,
+          true,
+        );
+        helper.removeEventListener("compositionend", onCompositionEnd, true);
+      };
+    };
+
     const enableCanvasFallback = (reason: string) => {
       if (webglAddonRef.current) {
         webglAddonRef.current.dispose();
@@ -397,6 +447,7 @@ export default function TerminalView({
 
       // Terminal → Socket
       termDataDisposable = term.onData((data: string) => {
+        if (shouldSuppressInputData(data)) return;
         sendInput(data);
       });
 
@@ -412,6 +463,7 @@ export default function TerminalView({
       resizeObserver.observe(containerRef.current!);
 
       detachTouchHandlers = bindTouchCursorMove() ?? null;
+      detachImeHandlers = bindImeCompositionBuffer(term) ?? null;
     }
 
     init();
@@ -424,6 +476,8 @@ export default function TerminalView({
       termDataDisposable?.dispose();
       detachTouchHandlers?.();
       detachTouchHandlers = null;
+      detachImeHandlers?.();
+      detachImeHandlers = null;
       detachWebglLossListener?.();
       detachWebglLossListener = null;
       webglAddonRef.current?.dispose();
@@ -449,6 +503,7 @@ export default function TerminalView({
     schedulePostAttachResize,
     onInputReady,
     disableStdin,
+    bufferImeInput,
   ]);
 
   // Re-attach session on socket reconnect without destroying the terminal
