@@ -19,7 +19,6 @@ import {
 } from "@/lib/terminalAppearance";
 import {
   composeCompatibilityHangulJamo,
-  composeCompatibilityHangulJamoStablePrefix,
   containsCompleteHangul,
   containsHangulJamo,
 } from "@/lib/hangulJamo";
@@ -63,6 +62,21 @@ function debugMobileIme(event: string, details: Record<string, unknown>) {
     return;
   }
   console.debug("[MobileIME]", event, details);
+}
+
+function readMobileInputText(input: HTMLTextAreaElement, event: InputEvent) {
+  const data = event.data ?? "";
+  const value = input.value;
+  if (
+    value &&
+    data &&
+    value !== data &&
+    containsCompleteHangul(value) &&
+    containsHangulJamo(data)
+  ) {
+    return value;
+  }
+  return data || value;
 }
 
 export default function TerminalView({
@@ -225,28 +239,18 @@ export default function TerminalView({
   const bufferMobileHangulJamo = useCallback(
     (data: string, source: string) => {
       mobilePendingTextRef.current = `${mobilePendingTextRef.current}${data}`;
-      const stable = composeCompatibilityHangulJamoStablePrefix(
-        mobilePendingTextRef.current,
-      );
-      mobilePendingTextRef.current = stable.pending;
       debugMobileIme("pending-buffer", {
         source,
         data,
-        committed: stable.committed,
         pending: mobilePendingTextRef.current,
       });
-
-      if (stable.committed) {
-        markMobileInputCommitted(stable.committed);
-        sendMobileInput(stable.committed);
-      }
 
       if (mobilePendingTimerRef.current != null) {
         window.clearTimeout(mobilePendingTimerRef.current);
         mobilePendingTimerRef.current = null;
       }
     },
-    [markMobileInputCommitted, sendMobileInput],
+    [],
   );
 
   const sendMobileTextData = useCallback(
@@ -288,11 +292,10 @@ export default function TerminalView({
   );
 
   const handleMobileCompositionStart = useCallback(() => {
-    flushMobilePendingText("compositionstart");
     mobileInputComposingRef.current = true;
     mobileCompositionDraftRef.current = "";
     debugMobileIme("compositionstart", {});
-  }, [flushMobilePendingText]);
+  }, []);
 
   const handleMobileCompositionUpdate = useCallback(
     (event: ReactCompositionEvent<HTMLTextAreaElement>) => {
@@ -375,7 +378,7 @@ export default function TerminalView({
 
       if (nativeEvent.inputType === "insertFromPaste") {
         flushMobilePendingText("paste");
-        const data = nativeEvent.data || event.currentTarget.value;
+        const data = readMobileInputText(event.currentTarget, nativeEvent);
         if (!data) return;
         event.preventDefault();
         sendMobileInput(composeCompatibilityHangulJamo(data));
@@ -383,7 +386,7 @@ export default function TerminalView({
       }
 
       if (nativeEvent.inputType === "insertText") {
-        const data = nativeEvent.data || event.currentTarget.value;
+        const data = readMobileInputText(event.currentTarget, nativeEvent);
         if (shouldSuppressMobileInput(data)) {
           event.preventDefault();
           resetMobileInput();
@@ -404,7 +407,7 @@ export default function TerminalView({
     (event: FormEvent<HTMLTextAreaElement>) => {
       if (mobileInputComposingRef.current) return;
       const nativeEvent = event.nativeEvent as InputEvent;
-      const data = nativeEvent.data || event.currentTarget.value;
+      const data = readMobileInputText(event.currentTarget, nativeEvent);
       debugMobileIme("input", {
         inputType: nativeEvent.inputType,
         data: nativeEvent.data,

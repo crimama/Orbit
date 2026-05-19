@@ -6,22 +6,29 @@ import {
   containsHangulJamo,
 } from "../src/lib/hangulJamo";
 
-function composeMobileTerminalStream(raw: string): string {
+function composeMobileTerminalStream(raw: string | string[]): string {
   let output = "";
   let pending = "";
 
-  for (const char of Array.from(raw)) {
-    if (char === " " || char === "\n" || char === "\r") {
+  const chunks = Array.isArray(raw) ? raw : Array.from(raw);
+
+  for (const chunk of chunks) {
+    if (chunk === " " || chunk === "\n" || chunk === "\r") {
       output += composeCompatibilityHangulJamo(pending);
       pending = "";
-      output += char;
+      output += chunk;
       continue;
     }
 
-    pending += char;
-    const stable = composeCompatibilityHangulJamoStablePrefix(pending);
-    output += stable.committed;
-    pending = stable.pending;
+    const normalizedChunk = composeCompatibilityHangulJamo(chunk);
+    if (containsHangulJamo(chunk) || containsHangulJamo(normalizedChunk)) {
+      pending += chunk;
+      continue;
+    }
+
+    output += composeCompatibilityHangulJamo(pending);
+    pending = "";
+    output += normalizedChunk;
   }
 
   output += composeCompatibilityHangulJamo(pending);
@@ -33,6 +40,11 @@ test("composes mobile Korean jamo fragments into complete syllables", () => {
     composeCompatibilityHangulJamo("ㅇㅖㄹㅡㄹㄷㅡㄹㅁㅕㄴ"),
     "예를들면",
   );
+});
+
+test("composes reported mobile Korean words only after a boundary", () => {
+  assert.equal(composeCompatibilityHangulJamo("ㅈㅣㄱㅡㅁㅇㅡㄴ"), "지금은");
+  assert.equal(composeCompatibilityHangulJamo("ㅇㅓㄸㅓㄴㄱㅏㅇㅛ"), "어떤가요");
 });
 
 test("composes compound vowels and final consonants", () => {
@@ -82,6 +94,41 @@ test("keeps Korean syllable boundaries correct for the reported mobile sentence"
     composeMobileTerminalStream(
       "ㅇㅏㄴㄴㅕㅇㅎㅏㅅㅔㅇㅛ ㅈㅣㄱㅡㅁㅇㅡㄴ ㅇㅓㄸㅓㄴㄱㅏㅇㅛ",
     ),
+    "안녕하세요 지금은 어떤가요",
+  );
+});
+
+test("keeps mixed complete Hangul and raw jamo mobile chunks in order", () => {
+  assert.equal(
+    composeMobileTerminalStream([
+      "안",
+      "ㄴ",
+      "ㅕ",
+      "ㅇ",
+      "하",
+      "ㅅ",
+      "ㅔ",
+      "ㅇ",
+      "ㅛ",
+      " ",
+      "ㅈ",
+      "ㅣ",
+      "ㄱ",
+      "ㅡ",
+      "ㅁ",
+      "ㅇ",
+      "ㅡ",
+      "ㄴ",
+      " ",
+      "어",
+      "ㄸ",
+      "ㅓ",
+      "ㄴ",
+      "ㄱ",
+      "ㅏ",
+      "ㅇ",
+      "ㅛ",
+    ]),
     "안녕하세요 지금은 어떤가요",
   );
 });
