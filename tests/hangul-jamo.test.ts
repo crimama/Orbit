@@ -239,6 +239,17 @@ test("treats mobile IME textarea draft as authoritative replacement state", () =
   );
 });
 
+test("keeps browser-composed Korean text stable for the native mobile composer", () => {
+  assert.equal(
+    composeCompatibilityHangulJamo("안녕하세요 지금은 어떤가요"),
+    "안녕하세요 지금은 어떤가요",
+  );
+  assert.equal(
+    `${composeCompatibilityHangulJamo("안녕하세요 지금은 어떤가요")}\r`,
+    "안녕하세요 지금은 어떤가요\r",
+  );
+});
+
 test("does not prematurely commit a consonant as a previous syllable tail", () => {
   let pending = "";
   let output = "";
