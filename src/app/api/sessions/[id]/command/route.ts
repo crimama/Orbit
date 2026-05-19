@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 import { sessionManager } from "@/server/session/sessionManager";
-import { normalizeTerminalHangulInput } from "@/lib/terminalHangulInput";
 
 interface SendCommandRequest {
   input?: string;
@@ -17,10 +16,7 @@ export async function POST(
   } catch {
     return NextResponse.json({ error: "input is required" }, { status: 400 });
   }
-  const input =
-    typeof body.input === "string"
-      ? normalizeTerminalHangulInput(body.input)
-      : "";
+  const input = typeof body.input === "string" ? body.input : "";
 
   if (!input.trim()) {
     return NextResponse.json({ error: "input is required" }, { status: 400 });

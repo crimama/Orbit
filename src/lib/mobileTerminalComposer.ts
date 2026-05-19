@@ -1,4 +1,4 @@
-import { normalizeTerminalHangulInput } from "@/lib/terminalHangulInput";
+import { composeCompatibilityHangulJamo } from "@/lib/hangulJamo";
 
 export interface MobileComposerSendPlan {
   payloads: string[];
@@ -7,7 +7,7 @@ export interface MobileComposerSendPlan {
 }
 
 export function normalizeMobileTerminalDraft(draft: string): string {
-  return normalizeTerminalHangulInput(draft);
+  return composeCompatibilityHangulJamo(draft);
 }
 
 export function resolveMobileDraftCommit(

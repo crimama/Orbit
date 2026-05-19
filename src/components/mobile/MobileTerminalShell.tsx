@@ -73,9 +73,8 @@ export default function MobileTerminalShell({
   const [keyboardInset, setKeyboardInset] = useState(0);
   const [resizeSignal, setResizeSignal] = useState(0);
   const [fontSize, setFontSize] = useState(12);
-  const [hasInputDraft, setHasInputDraft] = useState(false);
+  const [inputDraft, setInputDraft] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const inputDraftRef = useRef("");
   const composingRef = useRef(false);
   const sendInputRef = useRef<((data: string) => void) | null>(null);
 
@@ -92,20 +91,8 @@ export default function MobileTerminalShell({
     });
   }, []);
 
-  const rememberInputDraft = useCallback((value: string) => {
-    inputDraftRef.current = value;
-    setHasInputDraft(value.trim().length > 0);
-  }, []);
-
-  const readInputDraft = useCallback(() => {
-    const value = inputRef.current?.value ?? inputDraftRef.current;
-    rememberInputDraft(value);
-    return value;
-  }, [rememberInputDraft]);
-
   const clearInputDraft = useCallback(() => {
-    inputDraftRef.current = "";
-    setHasInputDraft(false);
+    setInputDraft("");
     if (inputRef.current) {
       inputRef.current.value = "";
     }
@@ -122,16 +109,16 @@ export default function MobileTerminalShell({
 
   const commitInputDraft = useCallback(
     (suffix = "") => {
-      applySendPlan(resolveMobileDraftCommit(readInputDraft(), suffix));
+      applySendPlan(resolveMobileDraftCommit(inputDraft, suffix));
     },
-    [applySendPlan, readInputDraft],
+    [applySendPlan, inputDraft],
   );
 
   const sendRawInput = useCallback(
     (data: string) => {
-      applySendPlan(resolveMobileControlInput(readInputDraft(), data));
+      applySendPlan(resolveMobileControlInput(inputDraft, data));
     },
-    [applySendPlan, readInputDraft],
+    [applySendPlan, inputDraft],
   );
 
   const handleInputKeyDown = useCallback(
@@ -146,10 +133,10 @@ export default function MobileTerminalShell({
         commitInputDraft("\t");
       } else if (event.key === "Escape") {
         event.preventDefault();
-        applySendPlan(resolveMobileControlInput(readInputDraft(), "\x1b"));
+        applySendPlan(resolveMobileControlInput(inputDraft, "\x1b"));
       }
     },
-    [applySendPlan, commitInputDraft, readInputDraft],
+    [applySendPlan, commitInputDraft, inputDraft],
   );
 
   useEffect(() => {
@@ -212,14 +199,15 @@ export default function MobileTerminalShell({
         >
           <textarea
             ref={inputRef}
-            onChange={(event) => rememberInputDraft(event.currentTarget.value)}
+            value={inputDraft}
+            onChange={(event) => setInputDraft(event.currentTarget.value)}
             onKeyDown={handleInputKeyDown}
             onCompositionStart={() => {
               composingRef.current = true;
             }}
             onCompositionEnd={(event) => {
               composingRef.current = false;
-              rememberInputDraft(event.currentTarget.value);
+              setInputDraft(event.currentTarget.value);
             }}
             autoCapitalize="none"
             autoComplete="off"
@@ -233,7 +221,7 @@ export default function MobileTerminalShell({
             type="submit"
             aria-label="Send command"
             className="min-h-11 min-w-12 rounded-md bg-sky-600 px-3 text-lg font-semibold text-white active:bg-sky-500 disabled:bg-neutral-800 disabled:text-neutral-500"
-            disabled={!hasInputDraft}
+            disabled={!inputDraft.trim()}
           >
             ↵
           </button>

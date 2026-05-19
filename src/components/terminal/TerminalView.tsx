@@ -974,7 +974,6 @@ export default function TerminalView({
 
       if (disposed || !containerRef.current) return;
 
-      const terminalInputDisabled = disableStdin || shouldUseMobileInputShim;
       const term = new Terminal({
         cursorBlink: true,
         scrollback: 50_000,
@@ -986,7 +985,7 @@ export default function TerminalView({
         minimumContrastRatio: 4.5,
         theme: getTerminalTheme(theme),
         allowProposedApi: true,
-        disableStdin: terminalInputDisabled,
+        disableStdin: disableStdin || shouldUseMobileInputShim,
       });
 
       const fitAddon = new FitAddon();
@@ -1029,12 +1028,10 @@ export default function TerminalView({
       socket.on("terminal-data-compressed", onCompressedData);
 
       // Terminal → Socket
-      if (!terminalInputDisabled) {
-        termDataDisposable = term.onData((data: string) => {
-          if (shouldSuppressInputData(data)) return;
-          sendInput(data);
-        });
-      }
+      termDataDisposable = term.onData((data: string) => {
+        if (shouldSuppressInputData(data)) return;
+        sendInput(data);
+      });
 
       onInputReady?.(
         bufferImeInput || shouldUseMobileInputShim
