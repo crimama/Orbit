@@ -14,13 +14,13 @@ interface MobileTerminalShellProps {
 const MIN_FONT_SIZE = 11;
 const MAX_FONT_SIZE = 18;
 
-const KEY_GROUPS: Array<
-  Array<{
-    label: string;
-    value: string;
-    wide?: boolean;
-  }>
-> = [
+type MobileKey = {
+  label: string;
+  value: string;
+  wide?: boolean;
+};
+
+const KEY_GROUPS: Array<Array<MobileKey>> = [
   [
     { label: "Esc", value: "\x1b" },
     { label: "Tab", value: "\t" },
@@ -42,6 +42,17 @@ const KEY_GROUPS: Array<
   ],
 ];
 
+const COMPACT_KEYS: MobileKey[] = [
+  { label: "Esc", value: "\x1b" },
+  { label: "Tab", value: "\t" },
+  { label: "Ctrl+C", value: "\x03", wide: true },
+  { label: "Enter", value: "\r", wide: true },
+  { label: "↑", value: "\x1b[A" },
+  { label: "↓", value: "\x1b[B" },
+  { label: "←", value: "\x1b[D" },
+  { label: "→", value: "\x1b[C" },
+];
+
 export default function MobileTerminalShell({
   sessionId,
   socket,
@@ -49,6 +60,7 @@ export default function MobileTerminalShell({
   onExit,
 }: MobileTerminalShellProps) {
   const [keyboardInset, setKeyboardInset] = useState(0);
+  const [resizeSignal, setResizeSignal] = useState(0);
   const [fontSize, setFontSize] = useState(12);
   const sendInputRef = useRef<((data: string) => void) | null>(null);
 
@@ -77,7 +89,9 @@ export default function MobileTerminalShell({
         0,
         window.innerHeight - viewport.height - viewport.offsetTop,
       );
-      setKeyboardInset(Math.round(occupied));
+      const cappedInset = Math.min(occupied, window.innerHeight * 0.7);
+      setKeyboardInset(Math.round(cappedInset));
+      setResizeSignal((value) => value + 1);
     };
 
     updateInset();
@@ -93,11 +107,11 @@ export default function MobileTerminalShell({
   }, []);
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-neutral-950">
-      <div
-        className="min-h-0 flex-1 overflow-hidden"
-        style={keyboardInset > 0 ? { paddingBottom: keyboardInset } : undefined}
-      >
+    <div
+      className="flex h-full min-h-0 flex-col bg-neutral-950"
+      style={keyboardInset > 0 ? { paddingBottom: keyboardInset } : undefined}
+    >
+      <div className="min-h-0 flex-1 overflow-hidden">
         <TerminalView
           sessionId={sessionId}
           socket={socket}
@@ -106,12 +120,16 @@ export default function MobileTerminalShell({
           onInputReady={handleInputReady}
           fontSize={fontSize}
           bufferImeInput
+          mobileViewport
+          resizeSignal={resizeSignal}
         />
       </div>
 
       <div className="safe-area-pb border-t border-neutral-800 bg-neutral-900 px-2 py-2">
-        <div className="mb-2 flex items-center gap-1.5 overflow-x-auto">
-          {KEY_GROUPS[0].map((key) => (
+        <div
+          className={`${keyboardInset > 0 ? "" : "mb-2"} flex items-center gap-1.5 overflow-x-auto`}
+        >
+          {(keyboardInset > 0 ? COMPACT_KEYS : KEY_GROUPS[0]).map((key) => (
             <button
               key={key.label}
               type="button"
@@ -150,18 +168,20 @@ export default function MobileTerminalShell({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto">
-          {KEY_GROUPS[1].map((key) => (
-            <button
-              key={key.label}
-              type="button"
-              onClick={() => sendRawInput(key.value)}
-              className="min-h-10 min-w-11 shrink-0 rounded-md bg-neutral-800 px-3 text-sm font-medium text-neutral-200 active:bg-neutral-700"
-            >
-              {key.label}
-            </button>
-          ))}
-        </div>
+        {keyboardInset === 0 ? (
+          <div className="flex items-center gap-1.5 overflow-x-auto">
+            {KEY_GROUPS[1].map((key) => (
+              <button
+                key={key.label}
+                type="button"
+                onClick={() => sendRawInput(key.value)}
+                className="min-h-10 min-w-11 shrink-0 rounded-md bg-neutral-800 px-3 text-sm font-medium text-neutral-200 active:bg-neutral-700"
+              >
+                {key.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
       </div>
     </div>
   );

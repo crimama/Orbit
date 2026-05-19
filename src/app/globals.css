@@ -122,6 +122,17 @@
   color: var(--terminal-fg) !important;
 }
 
+.mobile-terminal-view .xterm,
+.mobile-terminal-view .xterm-screen {
+  touch-action: pan-y;
+}
+
+.mobile-terminal-view .xterm-viewport {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+
 [data-theme="warm"] [class~="bg-neutral-950"],
 [data-theme="warm"] [class~="bg-slate-950"],
 [data-theme="warm"] [class~="bg-[#0a0a0a]"] {

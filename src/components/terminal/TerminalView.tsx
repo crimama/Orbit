@@ -19,12 +19,20 @@ interface TerminalViewProps {
   fontSize?: number;
   disableStdin?: boolean;
   bufferImeInput?: boolean;
+  resizeSignal?: number;
+  mobileViewport?: boolean;
 }
 
 const TOUCH_TAP_THRESHOLD_PX = 10;
+const MOBILE_TOUCH_TAP_THRESHOLD_PX = 6;
+const IME_DUPLICATE_SUPPRESS_MS = 350;
 const SKELETON_BARS = [44, 72, 58, 80, 36];
 
 type WebglState = "idle" | "active" | "fallback";
+
+function containsHangulJamo(value: string): boolean {
+  return /[\u1100-\u11ff\u3130-\u318f]/.test(value);
+}
 
 export default function TerminalView({
   sessionId,
@@ -35,6 +43,8 @@ export default function TerminalView({
   fontSize = 14,
   disableStdin = false,
   bufferImeInput = false,
+  resizeSignal = 0,
+  mobileViewport = false,
 }: TerminalViewProps) {
   const { socket: fallbackSocket, connected: fallbackConnected } = useSocket();
   const { theme } = useTheme();
@@ -97,8 +107,10 @@ export default function TerminalView({
     let detachImeHandlers: (() => void) | null = null;
     let detachWebglLossListener: (() => void) | null = null;
     let imeComposing = false;
+    let imeDraft = "";
     let lastImeCommit = "";
     let lastImeCommitAt = 0;
+    let helperTextarea: HTMLTextAreaElement | null = null;
 
     setReady(false);
     setWebglState("idle");
@@ -151,11 +163,32 @@ export default function TerminalView({
       socket.emit("terminal-data", data);
     };
 
+    const resetHelperTextarea = () => {
+      const helper = helperTextarea;
+      if (!helper || imeComposing) return;
+      helper.value = "";
+      try {
+        helper.setSelectionRange(0, 0);
+      } catch {
+        // Some mobile browsers reject selection operations while the helper is hidden.
+      }
+    };
+
+    const sendInputFromMobileControl = (data: string) => {
+      resetHelperTextarea();
+      imeComposing = false;
+      imeDraft = "";
+      sendInput(data);
+      window.setTimeout(resetHelperTextarea, 0);
+    };
+
     const shouldSuppressInputData = (data: string) => {
       if (!bufferImeInput) return false;
       if (imeComposing) return true;
       if (!lastImeCommit) return false;
-      return data === lastImeCommit && Date.now() - lastImeCommitAt < 250;
+      const recentlyCommitted = Date.now() - lastImeCommitAt;
+      if (recentlyCommitted > IME_DUPLICATE_SUPPRESS_MS) return false;
+      return data === lastImeCommit || containsHangulJamo(data);
     };
 
     const getArrowSequence = (
@@ -274,8 +307,14 @@ export default function TerminalView({
         const dy = touch.clientY - start.y;
 
         if (
-          Math.abs(dx) > TOUCH_TAP_THRESHOLD_PX ||
-          Math.abs(dy) > TOUCH_TAP_THRESHOLD_PX
+          Math.abs(dx) >
+            (mobileViewport
+              ? MOBILE_TOUCH_TAP_THRESHOLD_PX
+              : TOUCH_TAP_THRESHOLD_PX) ||
+          Math.abs(dy) >
+            (mobileViewport
+              ? MOBILE_TOUCH_TAP_THRESHOLD_PX
+              : TOUCH_TAP_THRESHOLD_PX)
         ) {
           return;
         }
@@ -300,32 +339,90 @@ export default function TerminalView({
         ".xterm-helper-textarea",
       );
       if (!helper) return null;
+      helperTextarea = helper;
+      helper.autocapitalize = "none";
+      helper.autocomplete = "off";
+      helper.setAttribute("autocorrect", "off");
+      helper.spellcheck = false;
 
       const onCompositionStart = () => {
         imeComposing = true;
+        imeDraft = "";
+      };
+
+      const onCompositionUpdate = (event: CompositionEvent) => {
+        imeDraft = event.data;
       };
 
       const onCompositionEnd = (event: CompositionEvent) => {
-        const composedText = event.data || helper.value;
+        const composedText = event.data || imeDraft || helper.value;
         imeComposing = false;
+        imeDraft = "";
         helper.value = "";
+        try {
+          helper.setSelectionRange(0, 0);
+        } catch {
+          // Hidden mobile textarea selection can fail on some browsers.
+        }
         if (!composedText) return;
 
         lastImeCommit = composedText;
         lastImeCommitAt = Date.now();
         sendInput(composedText);
+        window.setTimeout(resetHelperTextarea, 0);
       };
 
+      const onBeforeInput = (event: InputEvent) => {
+        if (event.inputType === "insertCompositionText") {
+          imeComposing = true;
+          return;
+        }
+        if (!imeComposing) {
+          window.setTimeout(resetHelperTextarea, 0);
+        }
+      };
+
+      const onInput = () => {
+        if (!imeComposing) {
+          window.setTimeout(resetHelperTextarea, 0);
+        }
+      };
+
+      const onFocus = () => {
+        window.setTimeout(resetHelperTextarea, 0);
+      };
+
+      const onBlur = () => {
+        imeComposing = false;
+        imeDraft = "";
+        resetHelperTextarea();
+      };
+
+      helper.addEventListener("focus", onFocus, true);
+      helper.addEventListener("blur", onBlur, true);
+      helper.addEventListener("beforeinput", onBeforeInput, true);
+      helper.addEventListener("input", onInput, true);
       helper.addEventListener("compositionstart", onCompositionStart, true);
+      helper.addEventListener("compositionupdate", onCompositionUpdate, true);
       helper.addEventListener("compositionend", onCompositionEnd, true);
 
       return () => {
+        helper.removeEventListener("focus", onFocus, true);
+        helper.removeEventListener("blur", onBlur, true);
+        helper.removeEventListener("beforeinput", onBeforeInput, true);
+        helper.removeEventListener("input", onInput, true);
         helper.removeEventListener(
           "compositionstart",
           onCompositionStart,
           true,
         );
+        helper.removeEventListener(
+          "compositionupdate",
+          onCompositionUpdate,
+          true,
+        );
         helper.removeEventListener("compositionend", onCompositionEnd, true);
+        helperTextarea = null;
       };
     };
 
@@ -451,7 +548,7 @@ export default function TerminalView({
         sendInput(data);
       });
 
-      onInputReady?.(sendInput);
+      onInputReady?.(bufferImeInput ? sendInputFromMobileControl : sendInput);
 
       // Session exit
       socket.on("session-exit", onSessionExit);
@@ -504,6 +601,7 @@ export default function TerminalView({
     onInputReady,
     disableStdin,
     bufferImeInput,
+    mobileViewport,
   ]);
 
   // Re-attach session on socket reconnect without destroying the terminal
@@ -534,13 +632,17 @@ export default function TerminalView({
   }, [fontSize, handleResize]);
 
   useEffect(() => {
+    schedulePostAttachResize();
+  }, [resizeSignal, schedulePostAttachResize]);
+
+  useEffect(() => {
     if (!termRef.current) return;
     termRef.current.options.theme = getTerminalTheme(theme);
   }, [theme]);
 
   return (
     <div
-      className="relative h-full w-full"
+      className={`relative h-full w-full ${mobileViewport ? "mobile-terminal-view" : ""}`}
       style={{
         backgroundColor: "var(--terminal-bg)",
         color: "var(--terminal-fg)",
