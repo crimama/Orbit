@@ -58,6 +58,10 @@ function shouldBufferMobileHangulText(
   );
 }
 
+function hasMobileHangulInput(value: string): boolean {
+  return containsHangulJamo(value) || containsCompleteHangul(value);
+}
+
 function debugMobileIme(event: string, details: Record<string, unknown>) {
   if (typeof window === "undefined") return;
   try {
@@ -76,27 +80,13 @@ function normalizeMobileHangulText(value: string): string {
   );
 }
 
-function readMobileInputText(
-  input: HTMLTextAreaElement,
-  event: InputEvent,
-  pendingText: string,
-) {
-  const data = event.data ?? "";
-  const value = input.value;
-  if (
-    value &&
-    data &&
-    value !== data &&
-    containsCompleteHangul(value) &&
-    containsHangulJamo(data)
-  ) {
-    const decomposedValue = decomposeCompleteHangulToCompatibilityJamo(value);
-    if (pendingText && decomposedValue.endsWith(data)) {
-      return data;
-    }
-    return value;
-  }
-  return data || value;
+function shouldCommitPendingBeforeMobileControl(data: string): boolean {
+  return (
+    data === "\r" ||
+    data === "\t" ||
+    data.startsWith("\x1b[") ||
+    (data.length === 1 && data >= " ")
+  );
 }
 
 export default function TerminalView({
@@ -118,6 +108,7 @@ export default function TerminalView({
   const activeConnected = connected ?? fallbackConnected;
   const [ready, setReady] = useState(false);
   const [webglState, setWebglState] = useState<WebglState>("idle");
+  const [mobilePendingPreview, setMobilePendingPreview] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<import("@xterm/xterm").Terminal | null>(null);
   const fitAddonRef = useRef<import("@xterm/addon-fit").FitAddon | null>(null);
@@ -184,11 +175,35 @@ export default function TerminalView({
     }
   }, []);
 
+  const restoreMobileInputDraft = useCallback(() => {
+    const input = mobileInputRef.current;
+    const pending = mobilePendingTextRef.current;
+    if (!input || !pending || input.value) return;
+    input.value = composeCompatibilityHangulJamo(pending);
+    try {
+      input.setSelectionRange(input.value.length, input.value.length);
+    } catch {
+      // Hidden mobile textareas can reject selection changes in some browsers.
+    }
+  }, []);
+
+  const handleMobileInputFocus = useCallback(() => {
+    if (mobilePendingTextRef.current) {
+      restoreMobileInputDraft();
+      return;
+    }
+    resetMobileInput();
+  }, [resetMobileInput, restoreMobileInputDraft]);
+
   const focusMobileInput = useCallback(() => {
     if (!shouldUseMobileInputShim) return;
-    resetMobileInput();
+    if (mobilePendingTextRef.current) {
+      restoreMobileInputDraft();
+    } else {
+      resetMobileInput();
+    }
     mobileInputRef.current?.focus({ preventScroll: true });
-  }, [resetMobileInput, shouldUseMobileInputShim]);
+  }, [resetMobileInput, restoreMobileInputDraft, shouldUseMobileInputShim]);
 
   const sendMobileInput = useCallback(
     (data: string) => {
@@ -225,6 +240,7 @@ export default function TerminalView({
       });
     }
     mobilePendingTextRef.current = "";
+    setMobilePendingPreview("");
   }, []);
 
   const flushMobilePendingText = useCallback(
@@ -244,6 +260,7 @@ export default function TerminalView({
         composed,
       });
       mobilePendingTextRef.current = "";
+      setMobilePendingPreview("");
       if (!composed) {
         resetMobileInput();
         return false;
@@ -256,13 +273,33 @@ export default function TerminalView({
     [markMobileInputCommitted, resetMobileInput, sendMobileInput],
   );
 
-  const bufferMobileHangulText = useCallback(
-    (data: string, source: string) => {
-      const pendingFragment = decomposeCompleteHangulToCompatibilityJamo(data);
-      mobilePendingTextRef.current = `${mobilePendingTextRef.current}${pendingFragment}`;
-      debugMobileIme("pending-buffer", {
+  const bufferMobileHangulText = useCallback((data: string, source: string) => {
+    const pendingFragment = decomposeCompleteHangulToCompatibilityJamo(data);
+    mobilePendingTextRef.current = `${mobilePendingTextRef.current}${pendingFragment}`;
+    setMobilePendingPreview(
+      composeCompatibilityHangulJamo(mobilePendingTextRef.current),
+    );
+    debugMobileIme("pending-buffer", {
+      source,
+      data,
+      pendingFragment,
+      pending: mobilePendingTextRef.current,
+    });
+
+    if (mobilePendingTimerRef.current != null) {
+      window.clearTimeout(mobilePendingTimerRef.current);
+      mobilePendingTimerRef.current = null;
+    }
+  }, []);
+
+  const replaceMobileHangulDraft = useCallback(
+    (draft: string, source: string) => {
+      const pendingFragment = decomposeCompleteHangulToCompatibilityJamo(draft);
+      mobilePendingTextRef.current = pendingFragment;
+      setMobilePendingPreview(composeCompatibilityHangulJamo(pendingFragment));
+      debugMobileIme("pending-replace", {
         source,
-        data,
+        draft,
         pendingFragment,
         pending: mobilePendingTextRef.current,
       });
@@ -324,27 +361,27 @@ export default function TerminalView({
   const handleMobileCompositionUpdate = useCallback(
     (event: ReactCompositionEvent<HTMLTextAreaElement>) => {
       mobileCompositionDraftRef.current = event.data;
+      if (hasMobileHangulInput(event.currentTarget.value)) {
+        replaceMobileHangulDraft(
+          event.currentTarget.value,
+          "compositionupdate",
+        );
+      }
       debugMobileIme("compositionupdate", {
         data: event.data,
         value: event.currentTarget.value,
       });
     },
-    [],
+    [replaceMobileHangulDraft],
   );
 
   const handleMobileCompositionEnd = useCallback(
     (event: ReactCompositionEvent<HTMLTextAreaElement>) => {
       const input = event.currentTarget;
       const draft = mobileCompositionDraftRef.current;
-      const composedText = event.data || draft || input.value;
+      const composedText = input.value || event.data || draft;
       mobileInputComposingRef.current = false;
       mobileCompositionDraftRef.current = "";
-      input.value = "";
-      try {
-        input.setSelectionRange(0, 0);
-      } catch {
-        // Hidden mobile textareas can reject selection changes in some browsers.
-      }
       if (!composedText) return;
 
       debugMobileIme("compositionend", {
@@ -352,9 +389,13 @@ export default function TerminalView({
         draft,
         composedText,
       });
+      if (hasMobileHangulInput(composedText)) {
+        replaceMobileHangulDraft(composedText, "compositionend");
+        return;
+      }
       sendMobileTextData(composedText, "compositionend");
     },
-    [sendMobileTextData],
+    [replaceMobileHangulDraft, sendMobileTextData],
   );
 
   const handleMobileBeforeInput = useCallback(
@@ -383,6 +424,12 @@ export default function TerminalView({
       }
 
       if (nativeEvent.inputType === "deleteContentBackward") {
+        if (
+          mobilePendingTextRef.current &&
+          hasMobileHangulInput(event.currentTarget.value)
+        ) {
+          return;
+        }
         event.preventDefault();
         if (mobilePendingTextRef.current) {
           clearMobilePendingText("backspace-pending");
@@ -402,11 +449,7 @@ export default function TerminalView({
 
       if (nativeEvent.inputType === "insertFromPaste") {
         flushMobilePendingText("paste");
-        const data = readMobileInputText(
-          event.currentTarget,
-          nativeEvent,
-          mobilePendingTextRef.current,
-        );
+        const data = nativeEvent.data || event.currentTarget.value;
         if (!data) return;
         event.preventDefault();
         sendMobileInput(normalizeMobileHangulText(data));
@@ -414,13 +457,20 @@ export default function TerminalView({
       }
 
       if (nativeEvent.inputType === "insertText") {
-        const data = readMobileInputText(
-          event.currentTarget,
-          nativeEvent,
-          mobilePendingTextRef.current,
-        );
+        const data = nativeEvent.data ?? "";
         if (shouldSuppressMobileInput(data)) {
           event.preventDefault();
+          resetMobileInput();
+          return;
+        }
+        if (
+          data &&
+          mobilePendingTextRef.current &&
+          !hasMobileHangulInput(data)
+        ) {
+          event.preventDefault();
+          flushMobilePendingText("insert-text-boundary");
+          sendMobileInput(normalizeMobileHangulText(data));
           resetMobileInput();
           return;
         }
@@ -439,16 +489,17 @@ export default function TerminalView({
     (event: FormEvent<HTMLTextAreaElement>) => {
       if (mobileInputComposingRef.current) return;
       const nativeEvent = event.nativeEvent as InputEvent;
-      const data = readMobileInputText(
-        event.currentTarget,
-        nativeEvent,
-        mobilePendingTextRef.current,
-      );
+      const value = event.currentTarget.value;
+      const data = nativeEvent.data || value;
       debugMobileIme("input", {
         inputType: nativeEvent.inputType,
         data: nativeEvent.data,
-        value: event.currentTarget.value,
+        value,
       });
+      if (value && hasMobileHangulInput(value)) {
+        replaceMobileHangulDraft(value, "input");
+        return;
+      }
       if (!data) {
         resetMobileInput();
         return;
@@ -459,7 +510,12 @@ export default function TerminalView({
       }
       sendMobileTextData(data, "input");
     },
-    [resetMobileInput, sendMobileTextData, shouldSuppressMobileInput],
+    [
+      replaceMobileHangulDraft,
+      resetMobileInput,
+      sendMobileTextData,
+      shouldSuppressMobileInput,
+    ],
   );
 
   const handleMobileKeyDown = useCallback(
@@ -473,6 +529,10 @@ export default function TerminalView({
         flushMobilePendingText("keydown-enter");
         sendMobileInput("\r");
       } else if (event.key === "Backspace") {
+        const mobileValue = mobileInputRef.current?.value ?? "";
+        if (mobilePendingTextRef.current && hasMobileHangulInput(mobileValue)) {
+          return;
+        }
         event.preventDefault();
         if (mobilePendingTextRef.current) {
           clearMobilePendingText("keydown-backspace-pending");
@@ -587,6 +647,11 @@ export default function TerminalView({
     };
 
     const sendInputFromMobileControl = (data: string) => {
+      if (shouldCommitPendingBeforeMobileControl(data)) {
+        flushMobilePendingText("mobile-control");
+      } else if (mobilePendingTextRef.current) {
+        clearMobilePendingText("mobile-control-cancel");
+      }
       resetHelperTextarea();
       resetMobileInput();
       imeComposing = false;
@@ -1030,6 +1095,8 @@ export default function TerminalView({
     mobileInputShim,
     shouldUseMobileInputShim,
     focusMobileInput,
+    clearMobilePendingText,
+    flushMobilePendingText,
     resetMobileInput,
   ]);
 
@@ -1090,7 +1157,7 @@ export default function TerminalView({
           spellCheck={false}
           inputMode="text"
           rows={1}
-          onFocus={resetMobileInput}
+          onFocus={handleMobileInputFocus}
           onBlur={resetMobileInput}
           onBeforeInput={handleMobileBeforeInput}
           onInput={handleMobileInput}
@@ -1100,6 +1167,13 @@ export default function TerminalView({
           onCompositionEnd={handleMobileCompositionEnd}
           className="mobile-terminal-ime-sink"
         />
+      ) : null}
+      {shouldUseMobileInputShim && mobilePendingPreview ? (
+        <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex justify-start">
+          <span className="max-w-full truncate rounded-md border border-sky-400/40 bg-slate-950/90 px-2.5 py-1 font-mono text-sm text-sky-100 shadow-lg shadow-slate-950/30">
+            {mobilePendingPreview}
+          </span>
+        </div>
       ) : null}
       {!ready && (
         <div

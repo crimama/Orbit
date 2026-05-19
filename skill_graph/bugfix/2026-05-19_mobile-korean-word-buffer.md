@@ -8,8 +8,10 @@ Mobile terminal input could split Korean IME output into a mix of complete Hangu
 
 - Buffer raw Hangul jamo in the mobile terminal shim until an explicit boundary.
 - Decompose complete Hangul syllables back to compatibility jamo before buffering, so premature mobile commits such as `직ㅡㅁ으ㄴ` can reflow to `지금은`.
+- Treat the hidden textarea draft as the authoritative current Korean token and replace pending jamo from that draft instead of appending every mobile IME event delta.
 - Flush and compose pending jamo on spaces, line breaks, control keys, paste, or non-Hangul input.
 - Prefer the textarea value over `InputEvent.data` only when no pending jamo would be duplicated by that value.
+- Show a small pending Korean preview while the token is buffered, then send the composed text to the PTY at the boundary.
 
 ## Verification
 
@@ -18,3 +20,4 @@ Mobile terminal input could split Korean IME output into a mix of complete Hangu
 - `npm run lint`
 - `DATABASE_URL=file:/tmp/orbit-mobile-korean-word-buffer-build.db npm run build`
 - `DATABASE_URL=file:/tmp/orbit-mobile-korean-complete-buffer-build.db npm run build`
+- `DATABASE_URL=file:/tmp/orbit-mobile-ime-draft-authoritative-build.db npm run build`

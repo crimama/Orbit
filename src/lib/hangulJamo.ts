@@ -231,7 +231,9 @@ function decomposeCompleteHangulSyllable(char: string): string {
   return `${lead}${vowel}${tail}`;
 }
 
-export function decomposeCompleteHangulToCompatibilityJamo(value: string): string {
+export function decomposeCompleteHangulToCompatibilityJamo(
+  value: string,
+): string {
   if (!containsCompleteHangul(value)) return value;
   return Array.from(value).map(decomposeCompleteHangulSyllable).join("");
 }

@@ -37,6 +37,33 @@ function composeMobileTerminalStream(raw: string | string[]): string {
   return output;
 }
 
+function composeMobileTerminalDraftStream(events: string[]): string {
+  let output = "";
+  let pending = "";
+
+  for (const event of events) {
+    if (event === " " || event === "\n" || event === "\r") {
+      output += composeCompatibilityHangulJamo(pending);
+      pending = "";
+      output += event;
+      continue;
+    }
+
+    const pendingDraft = decomposeCompleteHangulToCompatibilityJamo(event);
+    if (containsHangulJamo(pendingDraft)) {
+      pending = pendingDraft;
+      continue;
+    }
+
+    output += composeCompatibilityHangulJamo(pending);
+    pending = "";
+    output += composeCompatibilityHangulJamo(pendingDraft);
+  }
+
+  output += composeCompatibilityHangulJamo(pending);
+  return output;
+}
+
 test("composes mobile Korean jamo fragments into complete syllables", () => {
   assert.equal(
     composeCompatibilityHangulJamo("ㅇㅖㄹㅡㄹㄷㅡㄹㅁㅕㄴ"),
@@ -46,7 +73,10 @@ test("composes mobile Korean jamo fragments into complete syllables", () => {
 
 test("composes reported mobile Korean words only after a boundary", () => {
   assert.equal(composeCompatibilityHangulJamo("ㅈㅣㄱㅡㅁㅇㅡㄴ"), "지금은");
-  assert.equal(composeCompatibilityHangulJamo("ㅇㅓㄸㅓㄴㄱㅏㅇㅛ"), "어떤가요");
+  assert.equal(
+    composeCompatibilityHangulJamo("ㅇㅓㄸㅓㄴㄱㅏㅇㅛ"),
+    "어떤가요",
+  );
 });
 
 test("decomposes complete Hangul so premature mobile syllables can be reflowed", () => {
@@ -171,6 +201,39 @@ test("reflows premature complete mobile syllables before word boundaries", () =>
       "ㄴ",
       "강",
       "ㅛ",
+    ]),
+    "안녕하세요 지금은 어떤가요",
+  );
+});
+
+test("treats mobile IME textarea draft as authoritative replacement state", () => {
+  assert.equal(
+    composeMobileTerminalDraftStream([
+      "안",
+      "안ㄴ",
+      "안녀",
+      "안녕",
+      "안녕하",
+      "안녕하ㅅ",
+      "안녕하세",
+      "안녕하세요",
+      " ",
+      "지",
+      "직",
+      "직ㅡ",
+      "직ㅡㅁ",
+      "지금",
+      "지금으",
+      "직ㅡㅁ으ㄴ",
+      " ",
+      "어",
+      "어ㄸ",
+      "어떠",
+      "어떤",
+      "어떤ㄱ",
+      "어떤가",
+      "어떤강",
+      "어떤강ㅛ",
     ]),
     "안녕하세요 지금은 어떤가요",
   );
