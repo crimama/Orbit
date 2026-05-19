@@ -228,6 +228,19 @@ function writeRedirect(response: ServerResponse, location: string): void {
   response.end();
 }
 
+function isMobileShellPath(pathname: string): boolean {
+  return pathname === "/m" || pathname.startsWith("/m/");
+}
+
+function writeNoStoreHeaders(response: ServerResponse): void {
+  response.setHeader(
+    "cache-control",
+    "no-store, no-cache, must-revalidate, proxy-revalidate",
+  );
+  response.setHeader("pragma", "no-cache");
+  response.setHeader("expires", "0");
+}
+
 async function main() {
   assertRemoteAuthConfigured();
 
@@ -244,6 +257,9 @@ async function main() {
     );
     const pathname = requestUrl.pathname;
     const accessToken = currentAccessToken();
+    if (isMobileShellPath(pathname)) {
+      writeNoStoreHeaders(res);
+    }
 
     const remoteAllowed = allowRemote
       ? isAllowedRemoteAddress(req.socket.remoteAddress)
