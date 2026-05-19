@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import pako from "pako";
 import type { OrbitSocket } from "@/lib/socketClient";
+import { normalizeTerminalHangulInput } from "@/lib/terminalHangulInput";
 import type {
   ApiResponse,
   PendingApproval,
@@ -386,7 +387,7 @@ export default function MobileChatTerminal({
   // Send user input
   // -----------------------------------------------------------------------
   const handleSubmit = useCallback(() => {
-    const value = inputValueRef.current.trim();
+    const value = normalizeTerminalHangulInput(inputValueRef.current).trim();
     if (!value) return;
 
     // Finalize current assistant message

@@ -5,6 +5,7 @@ import { sessionManager } from "@/server/session/sessionManager";
 import { compressIfNeeded, DeltaBatcher } from "@/server/ssh/deltaStream";
 import { tokenTracker } from "@/server/observability/tokenTracker";
 import { agentRunLedger } from "@/server/agentRuns/agentRunLedger";
+import { TerminalHangulInputNormalizer } from "@/lib/terminalHangulInput";
 import type {
   SessionInfo,
   SessionNotification,
@@ -207,6 +208,7 @@ export function registerTerminalHandlers(
   let sessionRoom: string | null = null;
   let outputLedgerBuffer = "";
   let outputLedgerFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  const inputNormalizer = new TerminalHangulInputNormalizer();
   const inputLedgerBuffers = new Map<string, string>();
 
   function clearOutputLedgerFlushTimer() {
@@ -481,11 +483,14 @@ export function registerTerminalHandlers(
     const backend = getPtyBackend(sid);
     if (!backend) return;
 
+    const normalizedData = inputNormalizer.normalize(data);
+    if (!normalizedData) return;
+
     let forwarded: boolean;
     try {
       forwarded = await commandInterceptor.intercept(
         sid,
-        data,
+        normalizedData,
         (approval) =>
           io.to(`session:${sid}`).emit("interceptor-pending", approval),
         (warning) => io.to(`session:${sid}`).emit("interceptor-warn", warning),
@@ -499,9 +504,9 @@ export function registerTerminalHandlers(
     }
 
     if (forwarded) {
-      backend.write(sid, data);
+      backend.write(sid, normalizedData);
       sessionManager.bufferActivity(sid);
-      queueInputLedgerData(sid, data);
+      queueInputLedgerData(sid, normalizedData);
     } else {
       clearInputLedgerBuffer(sid);
     }
@@ -521,6 +526,7 @@ export function registerTerminalHandlers(
       commandInterceptor.cancelPendingApprovals(sid);
       commandInterceptor.clearBuffer(sid);
     }
+    inputNormalizer.clear();
     detach();
   });
 
@@ -548,6 +554,7 @@ export function registerTerminalHandlers(
 
   socket.on("disconnect", () => {
     console.log(`[Socket] disconnected: ${socket.id}`);
+    inputNormalizer.clear();
     detach();
   });
 }
