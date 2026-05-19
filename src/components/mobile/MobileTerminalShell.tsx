@@ -8,7 +8,11 @@ import {
   type KeyboardEvent,
 } from "react";
 import TerminalView from "@/components/terminal/TerminalView";
-import { composeCompatibilityHangulJamo } from "@/lib/hangulJamo";
+import {
+  resolveMobileControlInput,
+  resolveMobileDraftCommit,
+  type MobileComposerSendPlan,
+} from "@/lib/mobileTerminalComposer";
 import type { OrbitSocket } from "@/lib/socketClient";
 
 interface MobileTerminalShellProps {
@@ -94,55 +98,27 @@ export default function MobileTerminalShell({
     }
   }, []);
 
+  const applySendPlan = useCallback(
+    (plan: MobileComposerSendPlan) => {
+      plan.payloads.forEach((payload) => sendInputRef.current?.(payload));
+      if (plan.clearDraft) clearInputDraft();
+      if (plan.refocus) focusInput();
+    },
+    [clearInputDraft, focusInput],
+  );
+
   const commitInputDraft = useCallback(
     (suffix = "") => {
-      const text = composeCompatibilityHangulJamo(inputDraft);
-      if (!text && !suffix) return;
-      sendInputRef.current?.(`${text}${suffix}`);
-      clearInputDraft();
-      focusInput();
+      applySendPlan(resolveMobileDraftCommit(inputDraft, suffix));
     },
-    [clearInputDraft, focusInput, inputDraft],
+    [applySendPlan, inputDraft],
   );
 
   const sendRawInput = useCallback(
     (data: string) => {
-      const text = composeCompatibilityHangulJamo(inputDraft);
-      if (text) {
-        if (data === "\r" || data === "\t") {
-          sendInputRef.current?.(`${text}${data}`);
-          clearInputDraft();
-          focusInput();
-          return;
-        }
-
-        if (data.startsWith("\x1b[")) {
-          sendInputRef.current?.(text);
-          clearInputDraft();
-          sendInputRef.current?.(data);
-          focusInput();
-          return;
-        }
-
-        if (data === "\x03" || data === "\x04" || data === "\x1a") {
-          clearInputDraft();
-          sendInputRef.current?.(data);
-          focusInput();
-          return;
-        }
-
-        if (data.length === 1 && data >= " ") {
-          sendInputRef.current?.(`${text}${data}`);
-          clearInputDraft();
-          focusInput();
-          return;
-        }
-      }
-
-      sendInputRef.current?.(data);
-      focusInput();
+      applySendPlan(resolveMobileControlInput(inputDraft, data));
     },
-    [clearInputDraft, focusInput, inputDraft],
+    [applySendPlan, inputDraft],
   );
 
   const handleInputKeyDown = useCallback(
@@ -157,11 +133,10 @@ export default function MobileTerminalShell({
         commitInputDraft("\t");
       } else if (event.key === "Escape") {
         event.preventDefault();
-        clearInputDraft();
-        sendInputRef.current?.("\x1b");
+        applySendPlan(resolveMobileControlInput(inputDraft, "\x1b"));
       }
     },
-    [clearInputDraft, commitInputDraft],
+    [applySendPlan, commitInputDraft, inputDraft],
   );
 
   useEffect(() => {
