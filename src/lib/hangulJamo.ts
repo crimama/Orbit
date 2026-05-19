@@ -6,6 +6,11 @@ export function containsCompleteHangul(value: string): boolean {
   return /[\uac00-\ud7a3]/.test(value);
 }
 
+export interface IncrementalHangulComposition {
+  committed: string;
+  pending: string;
+}
+
 const HANGUL_LEADS = [
   "ㄱ",
   "ㄲ",
@@ -143,6 +148,12 @@ function readHangulVowel(
   return { value: first, length: 1 };
 }
 
+function startsHangulSyllable(chars: string[], index: number): boolean {
+  const lead = chars[index];
+  if (!lead || !HANGUL_LEAD_INDEX.has(lead)) return false;
+  return Boolean(readHangulVowel(chars, index + 1));
+}
+
 export function composeCompatibilityHangulJamo(value: string): string {
   if (!containsHangulJamo(value)) return value;
 
@@ -189,4 +200,75 @@ export function composeCompatibilityHangulJamo(value: string): string {
   }
 
   return output;
+}
+
+export function composeCompatibilityHangulJamoStablePrefix(
+  value: string,
+): IncrementalHangulComposition {
+  if (!containsHangulJamo(value)) {
+    return { committed: value, pending: "" };
+  }
+
+  const chars = Array.from(value);
+  let committed = "";
+  let index = 0;
+
+  while (index < chars.length) {
+    const lead = chars[index];
+
+    if (!lead || !HANGUL_LEAD_INDEX.has(lead)) {
+      if (containsHangulJamo(lead ?? "")) break;
+      committed += lead ?? "";
+      index += 1;
+      continue;
+    }
+
+    const vowel = readHangulVowel(chars, index + 1);
+    if (!vowel) break;
+
+    const tailStart = index + 1 + vowel.length;
+    const firstTail = chars[tailStart];
+
+    if (!firstTail) break;
+
+    if (!HANGUL_TAIL_INDEX.has(firstTail)) {
+      committed += composeHangulSyllable(lead, vowel.value);
+      index = tailStart;
+      continue;
+    }
+
+    if (startsHangulSyllable(chars, tailStart)) {
+      committed += composeHangulSyllable(lead, vowel.value);
+      index = tailStart;
+      continue;
+    }
+
+    const secondTail = chars[tailStart + 1];
+    if (!secondTail) break;
+
+    if (startsHangulSyllable(chars, tailStart + 1)) {
+      committed += composeHangulSyllable(lead, vowel.value, firstTail);
+      index = tailStart + 1;
+      continue;
+    }
+
+    const compoundTail = HANGUL_COMPOUND_TAILS.get(`${firstTail}${secondTail}`);
+    if (compoundTail) {
+      const afterCompoundTail = tailStart + 2;
+      const next = chars[afterCompoundTail];
+      if (!next) break;
+
+      committed += composeHangulSyllable(lead, vowel.value, compoundTail);
+      index = afterCompoundTail;
+      continue;
+    }
+
+    committed += composeHangulSyllable(lead, vowel.value, firstTail);
+    index = tailStart + 1;
+  }
+
+  return {
+    committed,
+    pending: chars.slice(index).join(""),
+  };
 }

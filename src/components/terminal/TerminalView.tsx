@@ -19,6 +19,7 @@ import {
 } from "@/lib/terminalAppearance";
 import {
   composeCompatibilityHangulJamo,
+  composeCompatibilityHangulJamoStablePrefix,
   containsCompleteHangul,
   containsHangulJamo,
 } from "@/lib/hangulJamo";
@@ -40,7 +41,7 @@ interface TerminalViewProps {
 const TOUCH_TAP_THRESHOLD_PX = 10;
 const MOBILE_TOUCH_TAP_THRESHOLD_PX = 6;
 const IME_DUPLICATE_SUPPRESS_MS = 120;
-const MOBILE_HANGUL_JAMO_HOLD_MS = 220;
+const MOBILE_HANGUL_JAMO_HOLD_MS = 120;
 const MOBILE_IME_DEBUG_STORAGE_KEY = "orbit:mobile-ime-debug";
 const SKELETON_BARS = [44, 72, 58, 80, 36];
 
@@ -193,41 +194,78 @@ export default function TerminalView({
     mobilePendingTextRef.current = "";
   }, []);
 
+  const flushMobilePendingText = useCallback(
+    (reason: string) => {
+      if (mobilePendingTimerRef.current != null) {
+        window.clearTimeout(mobilePendingTimerRef.current);
+        mobilePendingTimerRef.current = null;
+      }
+
+      const pending = mobilePendingTextRef.current;
+      if (!pending) return false;
+
+      const composed = composeCompatibilityHangulJamo(pending);
+      debugMobileIme("pending-flush", {
+        reason,
+        pending,
+        composed,
+      });
+      mobilePendingTextRef.current = "";
+      if (!composed) {
+        resetMobileInput();
+        return false;
+      }
+
+      markMobileInputCommitted(composed);
+      sendMobileInput(composed);
+      return true;
+    },
+    [markMobileInputCommitted, resetMobileInput, sendMobileInput],
+  );
+
   const bufferMobileHangulJamo = useCallback(
     (data: string, source: string) => {
       mobilePendingTextRef.current = `${mobilePendingTextRef.current}${data}`;
+      const stable = composeCompatibilityHangulJamoStablePrefix(
+        mobilePendingTextRef.current,
+      );
+      mobilePendingTextRef.current = stable.pending;
       debugMobileIme("pending-buffer", {
         source,
         data,
+        committed: stable.committed,
         pending: mobilePendingTextRef.current,
       });
+
+      if (stable.committed) {
+        markMobileInputCommitted(stable.committed);
+        sendMobileInput(stable.committed);
+      }
 
       if (mobilePendingTimerRef.current != null) {
         window.clearTimeout(mobilePendingTimerRef.current);
       }
+      if (!mobilePendingTextRef.current) {
+        mobilePendingTimerRef.current = null;
+        return;
+      }
       mobilePendingTimerRef.current = window.setTimeout(() => {
         const pending = mobilePendingTextRef.current;
         const composed = composeCompatibilityHangulJamo(pending);
-        if (pending && composed !== pending && !containsHangulJamo(composed)) {
-          debugMobileIme("pending-compose-send", {
-            source,
-            pending,
-            composed,
-          });
-          mobilePendingTextRef.current = "";
-          mobilePendingTimerRef.current = null;
-          markMobileInputCommitted(composed);
-          sendMobileInput(composed);
-          return;
-        }
 
-        debugMobileIme("pending-discard", {
+        debugMobileIme("pending-timeout-send", {
           source,
-          value: pending,
+          pending,
+          composed,
         });
         mobilePendingTextRef.current = "";
         mobilePendingTimerRef.current = null;
-        resetMobileInput();
+        if (!composed) {
+          resetMobileInput();
+          return;
+        }
+        markMobileInputCommitted(composed);
+        sendMobileInput(composed);
       }, MOBILE_HANGUL_JAMO_HOLD_MS);
     },
     [markMobileInputCommitted, resetMobileInput, sendMobileInput],
@@ -246,10 +284,10 @@ export default function TerminalView({
       }
 
       if (containsCompleteHangul(normalizedData)) {
-        clearMobilePendingText(`${source}:complete-hangul`);
+        flushMobilePendingText(`${source}:before-complete-hangul`);
         markMobileInputCommitted(normalizedData);
       } else {
-        clearMobilePendingText(`${source}:non-hangul`);
+        flushMobilePendingText(`${source}:before-non-hangul`);
       }
 
       debugMobileIme("send-text", {
@@ -264,7 +302,7 @@ export default function TerminalView({
     },
     [
       bufferMobileHangulJamo,
-      clearMobilePendingText,
+      flushMobilePendingText,
       markMobileInputCommitted,
       resetMobileInput,
       sendMobileInput,
@@ -272,11 +310,11 @@ export default function TerminalView({
   );
 
   const handleMobileCompositionStart = useCallback(() => {
-    clearMobilePendingText("compositionstart");
+    flushMobilePendingText("compositionstart");
     mobileInputComposingRef.current = true;
     mobileCompositionDraftRef.current = "";
     debugMobileIme("compositionstart", {});
-  }, [clearMobilePendingText]);
+  }, [flushMobilePendingText]);
 
   const handleMobileCompositionUpdate = useCallback(
     (event: ReactCompositionEvent<HTMLTextAreaElement>) => {
@@ -334,7 +372,7 @@ export default function TerminalView({
 
       if (nativeEvent.inputType === "insertLineBreak") {
         event.preventDefault();
-        clearMobilePendingText("linebreak");
+        flushMobilePendingText("linebreak");
         sendMobileInput("\r");
         return;
       }
@@ -352,17 +390,17 @@ export default function TerminalView({
 
       if (nativeEvent.inputType === "deleteContentForward") {
         event.preventDefault();
-        clearMobilePendingText("delete-forward");
+        flushMobilePendingText("delete-forward");
         sendMobileInput("\x1b[3~");
         return;
       }
 
       if (nativeEvent.inputType === "insertFromPaste") {
-        clearMobilePendingText("paste");
+        flushMobilePendingText("paste");
         const data = nativeEvent.data || event.currentTarget.value;
         if (!data) return;
         event.preventDefault();
-        sendMobileInput(data);
+        sendMobileInput(composeCompatibilityHangulJamo(data));
         return;
       }
 
@@ -373,16 +411,13 @@ export default function TerminalView({
           resetMobileInput();
           return;
         }
-        if (!data) return;
-        event.preventDefault();
-        sendMobileTextData(data, "beforeinput");
       }
     },
     [
       clearMobilePendingText,
+      flushMobilePendingText,
       resetMobileInput,
       sendMobileInput,
-      sendMobileTextData,
       shouldSuppressMobileInput,
     ],
   );
@@ -418,7 +453,7 @@ export default function TerminalView({
 
       if (event.key === "Enter") {
         event.preventDefault();
-        clearMobilePendingText("keydown-enter");
+        flushMobilePendingText("keydown-enter");
         sendMobileInput("\r");
       } else if (event.key === "Backspace") {
         event.preventDefault();
@@ -430,15 +465,20 @@ export default function TerminalView({
         sendMobileInput("\x7f");
       } else if (event.key === "Tab") {
         event.preventDefault();
-        clearMobilePendingText("keydown-tab");
+        flushMobilePendingText("keydown-tab");
         sendMobileInput("\t");
       } else if (event.key === "Escape") {
         event.preventDefault();
-        clearMobilePendingText("keydown-escape");
+        flushMobilePendingText("keydown-escape");
         sendMobileInput("\x1b");
       }
     },
-    [clearMobilePendingText, resetMobileInput, sendMobileInput],
+    [
+      clearMobilePendingText,
+      flushMobilePendingText,
+      resetMobileInput,
+      sendMobileInput,
+    ],
   );
 
   useEffect(() => {
