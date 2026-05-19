@@ -822,11 +822,6 @@ export default function Dashboard() {
     return sessions.filter((s) => s.status === "active");
   }, [sessionViewMode, sessions]);
 
-  const activeSessions = useMemo(
-    () => sessions.filter((s) => s.status === "active"),
-    [sessions],
-  );
-
   const selectedProjectSessions = useMemo(() => {
     if (!selectedProject) return [];
     return visibleSessions.filter(
@@ -1826,6 +1821,16 @@ export default function Dashboard() {
                     )}
                   </div>
 
+                  <AuditLogPanel
+                    sessions={sessions}
+                    onNavigateSession={(sessionId) => {
+                      const session = sessions.find((s) => s.id === sessionId);
+                      if (session) {
+                        openSessionInDashboard(session);
+                      }
+                    }}
+                  />
+
                   <SshVaultPanel
                     onQuickConnect={handleVaultQuickConnect}
                     onNewProject={(profileId) => openSshProjectForm(profileId)}
@@ -1840,16 +1845,6 @@ export default function Dashboard() {
                     onOpenSession={openSessionInDashboard}
                     onOpenRecentFile={openRecentFileShortcut}
                     onSelectProject={handleSelectProject}
-                  />
-
-                  <AuditLogPanel
-                    activeSessions={activeSessions}
-                    onNavigateSession={(sessionId) => {
-                      const session = sessions.find((s) => s.id === sessionId);
-                      if (session) {
-                        openSessionInDashboard(session);
-                      }
-                    }}
                   />
                 </div>
               </>
