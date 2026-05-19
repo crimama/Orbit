@@ -41,7 +41,6 @@ interface TerminalViewProps {
 const TOUCH_TAP_THRESHOLD_PX = 10;
 const MOBILE_TOUCH_TAP_THRESHOLD_PX = 6;
 const IME_DUPLICATE_SUPPRESS_MS = 120;
-const MOBILE_HANGUL_JAMO_HOLD_MS = 120;
 const MOBILE_IME_DEBUG_STORAGE_KEY = "orbit:mobile-ime-debug";
 const SKELETON_BARS = [44, 72, 58, 80, 36];
 
@@ -244,31 +243,10 @@ export default function TerminalView({
 
       if (mobilePendingTimerRef.current != null) {
         window.clearTimeout(mobilePendingTimerRef.current);
-      }
-      if (!mobilePendingTextRef.current) {
         mobilePendingTimerRef.current = null;
-        return;
       }
-      mobilePendingTimerRef.current = window.setTimeout(() => {
-        const pending = mobilePendingTextRef.current;
-        const composed = composeCompatibilityHangulJamo(pending);
-
-        debugMobileIme("pending-timeout-send", {
-          source,
-          pending,
-          composed,
-        });
-        mobilePendingTextRef.current = "";
-        mobilePendingTimerRef.current = null;
-        if (!composed) {
-          resetMobileInput();
-          return;
-        }
-        markMobileInputCommitted(composed);
-        sendMobileInput(composed);
-      }, MOBILE_HANGUL_JAMO_HOLD_MS);
     },
-    [markMobileInputCommitted, resetMobileInput, sendMobileInput],
+    [markMobileInputCommitted, sendMobileInput],
   );
 
   const sendMobileTextData = useCallback(

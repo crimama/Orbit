@@ -6,6 +6,28 @@ import {
   containsHangulJamo,
 } from "../src/lib/hangulJamo";
 
+function composeMobileTerminalStream(raw: string): string {
+  let output = "";
+  let pending = "";
+
+  for (const char of Array.from(raw)) {
+    if (char === " " || char === "\n" || char === "\r") {
+      output += composeCompatibilityHangulJamo(pending);
+      pending = "";
+      output += char;
+      continue;
+    }
+
+    pending += char;
+    const stable = composeCompatibilityHangulJamoStablePrefix(pending);
+    output += stable.committed;
+    pending = stable.pending;
+  }
+
+  output += composeCompatibilityHangulJamo(pending);
+  return output;
+}
+
 test("composes mobile Korean jamo fragments into complete syllables", () => {
   assert.equal(
     composeCompatibilityHangulJamo("ㅇㅖㄹㅡㄹㄷㅡㄹㅁㅕㄴ"),
@@ -44,7 +66,7 @@ test("commits only stable Korean syllable prefixes during mobile typing", () => 
   );
 });
 
-test("keeps ambiguous final Korean syllables pending until timeout", () => {
+test("keeps ambiguous final Korean syllables pending until an input boundary", () => {
   assert.deepEqual(composeCompatibilityHangulJamoStablePrefix("ㅁㅕㄴ"), {
     committed: "",
     pending: "ㅁㅕㄴ",
@@ -53,4 +75,38 @@ test("keeps ambiguous final Korean syllables pending until timeout", () => {
     committed: "",
     pending: "ㄱㅏㅂㅅ",
   });
+});
+
+test("keeps Korean syllable boundaries correct for the reported mobile sentence", () => {
+  assert.equal(
+    composeMobileTerminalStream(
+      "ㅇㅏㄴㄴㅕㅇㅎㅏㅅㅔㅇㅛ ㅈㅣㄱㅡㅁㅇㅡㄴ ㅇㅓㄸㅓㄴㄱㅏㅇㅛ",
+    ),
+    "안녕하세요 지금은 어떤가요",
+  );
+});
+
+test("does not prematurely commit a consonant as a previous syllable tail", () => {
+  let pending = "";
+  let output = "";
+
+  for (const char of Array.from("ㅈㅣㄱ")) {
+    pending += char;
+    const stable = composeCompatibilityHangulJamoStablePrefix(pending);
+    output += stable.committed;
+    pending = stable.pending;
+  }
+
+  assert.equal(output, "");
+  assert.equal(pending, "ㅈㅣㄱ");
+
+  for (const char of Array.from("ㅡㅁ")) {
+    pending += char;
+    const stable = composeCompatibilityHangulJamoStablePrefix(pending);
+    output += stable.committed;
+    pending = stable.pending;
+  }
+
+  assert.equal(output, "지");
+  assert.equal(composeCompatibilityHangulJamo(pending), "금");
 });
