@@ -4,6 +4,7 @@ import {
   composeCompatibilityHangulJamo,
   composeCompatibilityHangulJamoStablePrefix,
   containsHangulJamo,
+  decomposeCompleteHangulToCompatibilityJamo,
 } from "../src/lib/hangulJamo";
 
 function composeMobileTerminalStream(raw: string | string[]): string {
@@ -20,9 +21,10 @@ function composeMobileTerminalStream(raw: string | string[]): string {
       continue;
     }
 
-    const normalizedChunk = composeCompatibilityHangulJamo(chunk);
-    if (containsHangulJamo(chunk) || containsHangulJamo(normalizedChunk)) {
-      pending += chunk;
+    const pendingChunk = decomposeCompleteHangulToCompatibilityJamo(chunk);
+    const normalizedChunk = composeCompatibilityHangulJamo(pendingChunk);
+    if (containsHangulJamo(pendingChunk)) {
+      pending += pendingChunk;
       continue;
     }
 
@@ -45,6 +47,17 @@ test("composes mobile Korean jamo fragments into complete syllables", () => {
 test("composes reported mobile Korean words only after a boundary", () => {
   assert.equal(composeCompatibilityHangulJamo("ㅈㅣㄱㅡㅁㅇㅡㄴ"), "지금은");
   assert.equal(composeCompatibilityHangulJamo("ㅇㅓㄸㅓㄴㄱㅏㅇㅛ"), "어떤가요");
+});
+
+test("decomposes complete Hangul so premature mobile syllables can be reflowed", () => {
+  assert.equal(decomposeCompleteHangulToCompatibilityJamo("직"), "ㅈㅣㄱ");
+  assert.equal(decomposeCompleteHangulToCompatibilityJamo("강"), "ㄱㅏㅇ");
+  assert.equal(
+    composeCompatibilityHangulJamo(
+      decomposeCompleteHangulToCompatibilityJamo("직ㅡㅁ으ㄴ"),
+    ),
+    "지금은",
+  );
 });
 
 test("composes compound vowels and final consonants", () => {
@@ -127,6 +140,36 @@ test("keeps mixed complete Hangul and raw jamo mobile chunks in order", () => {
       "ㄱ",
       "ㅏ",
       "ㅇ",
+      "ㅛ",
+    ]),
+    "안녕하세요 지금은 어떤가요",
+  );
+});
+
+test("reflows premature complete mobile syllables before word boundaries", () => {
+  assert.equal(
+    composeMobileTerminalStream([
+      "안",
+      "ㄴ",
+      "ㅕ",
+      "ㅇ",
+      "하",
+      "ㅅ",
+      "ㅔ",
+      "ㅇ",
+      "ㅛ",
+      " ",
+      "직",
+      "ㅡ",
+      "ㅁ",
+      "으",
+      "ㄴ",
+      " ",
+      "어",
+      "ㄸ",
+      "ㅓ",
+      "ㄴ",
+      "강",
       "ㅛ",
     ]),
     "안녕하세요 지금은 어떤가요",

@@ -7,8 +7,9 @@ Mobile terminal input could split Korean IME output into a mix of complete Hangu
 ## Fix
 
 - Buffer raw Hangul jamo in the mobile terminal shim until an explicit boundary.
-- Flush and compose pending jamo on spaces, line breaks, control keys, paste, complete Hangul input, or non-Hangul input.
-- Prefer the textarea value over `InputEvent.data` only when the value contains complete Hangul and the event data is raw jamo, which covers mobile IME cases where the browser exposes a better committed value.
+- Decompose complete Hangul syllables back to compatibility jamo before buffering, so premature mobile commits such as `직ㅡㅁ으ㄴ` can reflow to `지금은`.
+- Flush and compose pending jamo on spaces, line breaks, control keys, paste, or non-Hangul input.
+- Prefer the textarea value over `InputEvent.data` only when no pending jamo would be duplicated by that value.
 
 ## Verification
 
@@ -16,3 +17,4 @@ Mobile terminal input could split Korean IME output into a mix of complete Hangu
 - `npx tsc --noEmit`
 - `npm run lint`
 - `DATABASE_URL=file:/tmp/orbit-mobile-korean-word-buffer-build.db npm run build`
+- `DATABASE_URL=file:/tmp/orbit-mobile-korean-complete-buffer-build.db npm run build`

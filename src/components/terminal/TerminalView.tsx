@@ -21,6 +21,7 @@ import {
   composeCompatibilityHangulJamo,
   containsCompleteHangul,
   containsHangulJamo,
+  decomposeCompleteHangulToCompatibilityJamo,
 } from "@/lib/hangulJamo";
 
 interface TerminalViewProps {
@@ -49,7 +50,12 @@ function shouldBufferMobileHangulText(
   rawValue: string,
   normalizedValue: string,
 ): boolean {
-  return containsHangulJamo(rawValue) || containsHangulJamo(normalizedValue);
+  return (
+    containsHangulJamo(rawValue) ||
+    containsHangulJamo(normalizedValue) ||
+    containsCompleteHangul(rawValue) ||
+    containsCompleteHangul(normalizedValue)
+  );
 }
 
 function debugMobileIme(event: string, details: Record<string, unknown>) {
@@ -64,7 +70,17 @@ function debugMobileIme(event: string, details: Record<string, unknown>) {
   console.debug("[MobileIME]", event, details);
 }
 
-function readMobileInputText(input: HTMLTextAreaElement, event: InputEvent) {
+function normalizeMobileHangulText(value: string): string {
+  return composeCompatibilityHangulJamo(
+    decomposeCompleteHangulToCompatibilityJamo(value),
+  );
+}
+
+function readMobileInputText(
+  input: HTMLTextAreaElement,
+  event: InputEvent,
+  pendingText: string,
+) {
   const data = event.data ?? "";
   const value = input.value;
   if (
@@ -74,6 +90,10 @@ function readMobileInputText(input: HTMLTextAreaElement, event: InputEvent) {
     containsCompleteHangul(value) &&
     containsHangulJamo(data)
   ) {
+    const decomposedValue = decomposeCompleteHangulToCompatibilityJamo(value);
+    if (pendingText && decomposedValue.endsWith(data)) {
+      return data;
+    }
     return value;
   }
   return data || value;
@@ -236,12 +256,14 @@ export default function TerminalView({
     [markMobileInputCommitted, resetMobileInput, sendMobileInput],
   );
 
-  const bufferMobileHangulJamo = useCallback(
+  const bufferMobileHangulText = useCallback(
     (data: string, source: string) => {
-      mobilePendingTextRef.current = `${mobilePendingTextRef.current}${data}`;
+      const pendingFragment = decomposeCompleteHangulToCompatibilityJamo(data);
+      mobilePendingTextRef.current = `${mobilePendingTextRef.current}${pendingFragment}`;
       debugMobileIme("pending-buffer", {
         source,
         data,
+        pendingFragment,
         pending: mobilePendingTextRef.current,
       });
 
@@ -257,35 +279,37 @@ export default function TerminalView({
     (data: string, source: string) => {
       if (!data) return "ignored";
 
-      const normalizedData = composeCompatibilityHangulJamo(data);
+      let sent = false;
+      let buffered = false;
 
-      if (shouldBufferMobileHangulText(data, normalizedData)) {
-        bufferMobileHangulJamo(data, source);
-        resetMobileInput();
-        return "buffered";
-      }
+      for (const char of Array.from(data)) {
+        const normalizedChar = normalizeMobileHangulText(char);
 
-      if (containsCompleteHangul(normalizedData)) {
-        flushMobilePendingText(`${source}:before-complete-hangul`);
-        markMobileInputCommitted(normalizedData);
-      } else {
+        if (shouldBufferMobileHangulText(char, normalizedChar)) {
+          bufferMobileHangulText(char, source);
+          buffered = true;
+          continue;
+        }
+
         flushMobilePendingText(`${source}:before-non-hangul`);
+
+        debugMobileIme("send-text", {
+          source,
+          data: char,
+          normalizedData: normalizedChar,
+          rawJamo: containsHangulJamo(char),
+          completeHangul: containsCompleteHangul(normalizedChar),
+        });
+        sendMobileInput(normalizedChar);
+        sent = true;
       }
 
-      debugMobileIme("send-text", {
-        source,
-        data,
-        normalizedData,
-        rawJamo: containsHangulJamo(data),
-        completeHangul: containsCompleteHangul(normalizedData),
-      });
-      sendMobileInput(normalizedData);
-      return "sent";
+      resetMobileInput();
+      return buffered && !sent ? "buffered" : "sent";
     },
     [
-      bufferMobileHangulJamo,
+      bufferMobileHangulText,
       flushMobilePendingText,
-      markMobileInputCommitted,
       resetMobileInput,
       sendMobileInput,
     ],
@@ -378,15 +402,23 @@ export default function TerminalView({
 
       if (nativeEvent.inputType === "insertFromPaste") {
         flushMobilePendingText("paste");
-        const data = readMobileInputText(event.currentTarget, nativeEvent);
+        const data = readMobileInputText(
+          event.currentTarget,
+          nativeEvent,
+          mobilePendingTextRef.current,
+        );
         if (!data) return;
         event.preventDefault();
-        sendMobileInput(composeCompatibilityHangulJamo(data));
+        sendMobileInput(normalizeMobileHangulText(data));
         return;
       }
 
       if (nativeEvent.inputType === "insertText") {
-        const data = readMobileInputText(event.currentTarget, nativeEvent);
+        const data = readMobileInputText(
+          event.currentTarget,
+          nativeEvent,
+          mobilePendingTextRef.current,
+        );
         if (shouldSuppressMobileInput(data)) {
           event.preventDefault();
           resetMobileInput();
@@ -407,7 +439,11 @@ export default function TerminalView({
     (event: FormEvent<HTMLTextAreaElement>) => {
       if (mobileInputComposingRef.current) return;
       const nativeEvent = event.nativeEvent as InputEvent;
-      const data = readMobileInputText(event.currentTarget, nativeEvent);
+      const data = readMobileInputText(
+        event.currentTarget,
+        nativeEvent,
+        mobilePendingTextRef.current,
+      );
       debugMobileIme("input", {
         inputType: nativeEvent.inputType,
         data: nativeEvent.data,

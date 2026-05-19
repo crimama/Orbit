@@ -121,6 +121,10 @@ const HANGUL_VOWEL_INDEX = new Map<string, number>(
 const HANGUL_TAIL_INDEX = new Map<string, number>(
   HANGUL_TAILS.map((value, index) => [value, index]),
 );
+const HANGUL_SYLLABLE_BASE = 0xac00;
+const HANGUL_SYLLABLE_END = 0xd7a3;
+const HANGUL_VOWEL_COUNT = HANGUL_VOWELS.length;
+const HANGUL_TAIL_COUNT = HANGUL_TAILS.length;
 
 function composeHangulSyllable(lead: string, vowel: string, tail = ""): string {
   const leadIndex = HANGUL_LEAD_INDEX.get(lead);
@@ -200,6 +204,36 @@ export function composeCompatibilityHangulJamo(value: string): string {
   }
 
   return output;
+}
+
+function decomposeCompleteHangulSyllable(char: string): string {
+  const codePoint = char.codePointAt(0);
+  if (
+    codePoint == null ||
+    codePoint < HANGUL_SYLLABLE_BASE ||
+    codePoint > HANGUL_SYLLABLE_END
+  ) {
+    return char;
+  }
+
+  const offset = codePoint - HANGUL_SYLLABLE_BASE;
+  const syllableBlockSize = HANGUL_VOWEL_COUNT * HANGUL_TAIL_COUNT;
+  const leadIndex = Math.floor(offset / syllableBlockSize);
+  const vowelIndex = Math.floor(
+    (offset % syllableBlockSize) / HANGUL_TAIL_COUNT,
+  );
+  const tailIndex = offset % HANGUL_TAIL_COUNT;
+  const lead = HANGUL_LEADS[leadIndex];
+  const vowel = HANGUL_VOWELS[vowelIndex];
+  const tail = HANGUL_TAILS[tailIndex] ?? "";
+
+  if (!lead || !vowel) return char;
+  return `${lead}${vowel}${tail}`;
+}
+
+export function decomposeCompleteHangulToCompatibilityJamo(value: string): string {
+  if (!containsCompleteHangul(value)) return value;
+  return Array.from(value).map(decomposeCompleteHangulSyllable).join("");
 }
 
 export function composeCompatibilityHangulJamoStablePrefix(
