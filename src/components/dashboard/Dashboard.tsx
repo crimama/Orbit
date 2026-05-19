@@ -11,7 +11,7 @@ import InterceptorBanner from "./InterceptorBanner";
 import InterceptorModal from "./InterceptorModal";
 import BorderlessWorkspace from "./BorderlessWorkspace";
 import SshVaultPanel from "./SshVaultPanel";
-import AgentRunsPanel from "./AgentRunsPanel";
+import HomeFocusPanel from "./HomeFocusPanel";
 import AuditLogPanel from "./AuditLogPanel";
 import { usePendingApprovals } from "@/lib/hooks/usePendingApprovals";
 import { useTheme } from "@/lib/hooks/useTheme";
@@ -897,6 +897,66 @@ export default function Dashboard() {
     [projects],
   );
 
+  const openRecentFileShortcut = useCallback(
+    async (file: RecentFileShortcut) => {
+      const project = projects.find((item) => item.id === file.projectId);
+      if (!project) {
+        toast.error("Project for this recent file is no longer available");
+        return;
+      }
+
+      setSelectedProject(project);
+      setProjectFocusTab("files");
+      setProjectPaneMode("files");
+      setPaletteOpen(false);
+
+      if (/\.pdf$/i.test(file.path)) {
+        setViewedFile({
+          projectId: project.id,
+          path: file.path,
+          viewer: "pdf",
+          content: "",
+          mtimeMs: file.mtimeMs,
+          requestId: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        });
+        return;
+      }
+
+      try {
+        const query = new URLSearchParams({ path: file.path }).toString();
+        const res = await fetch(
+          `/api/projects/${project.id}/files/read?${query}`,
+          { cache: "no-store" },
+        );
+        const json = (await res.json()) as ApiResponse<{
+          content: string;
+          isBinary: boolean;
+          mtimeMs: number;
+        }>;
+        if (!res.ok || !("data" in json)) {
+          throw new Error("Failed to open recent file");
+        }
+        if (json.data.isBinary) {
+          toast.error("Binary files cannot be opened in the editor");
+          return;
+        }
+        setViewedFile({
+          projectId: project.id,
+          path: file.path,
+          viewer: "editor",
+          content: json.data.content ?? "",
+          mtimeMs: json.data.mtimeMs,
+          requestId: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        });
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : "Failed to open recent file",
+        );
+      }
+    },
+    [projects, toast],
+  );
+
   useEffect(() => {
     let cancelled = false;
     async function buildGlobalFileIndex() {
@@ -1773,13 +1833,13 @@ export default function Dashboard() {
                     onAddProfile={() => openSshVaultForm()}
                   />
 
-                  <AgentRunsPanel
-                    onNavigateSession={(sessionId) => {
-                      const session = sessions.find((s) => s.id === sessionId);
-                      if (session) {
-                        openSessionInDashboard(session);
-                      }
-                    }}
+                  <HomeFocusPanel
+                    projects={projects}
+                    sessions={sessions}
+                    recentFiles={recentFiles}
+                    onOpenSession={openSessionInDashboard}
+                    onOpenRecentFile={openRecentFileShortcut}
+                    onSelectProject={handleSelectProject}
                   />
 
                   <AuditLogPanel
