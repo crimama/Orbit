@@ -1,0 +1,192 @@
+export function containsHangulJamo(value: string): boolean {
+  return /[\u1100-\u11ff\u3130-\u318f]/.test(value);
+}
+
+export function containsCompleteHangul(value: string): boolean {
+  return /[\uac00-\ud7a3]/.test(value);
+}
+
+const HANGUL_LEADS = [
+  "ㄱ",
+  "ㄲ",
+  "ㄴ",
+  "ㄷ",
+  "ㄸ",
+  "ㄹ",
+  "ㅁ",
+  "ㅂ",
+  "ㅃ",
+  "ㅅ",
+  "ㅆ",
+  "ㅇ",
+  "ㅈ",
+  "ㅉ",
+  "ㅊ",
+  "ㅋ",
+  "ㅌ",
+  "ㅍ",
+  "ㅎ",
+] as const;
+
+const HANGUL_VOWELS = [
+  "ㅏ",
+  "ㅐ",
+  "ㅑ",
+  "ㅒ",
+  "ㅓ",
+  "ㅔ",
+  "ㅕ",
+  "ㅖ",
+  "ㅗ",
+  "ㅘ",
+  "ㅙ",
+  "ㅚ",
+  "ㅛ",
+  "ㅜ",
+  "ㅝ",
+  "ㅞ",
+  "ㅟ",
+  "ㅠ",
+  "ㅡ",
+  "ㅢ",
+  "ㅣ",
+] as const;
+
+const HANGUL_TAILS = [
+  "",
+  "ㄱ",
+  "ㄲ",
+  "ㄳ",
+  "ㄴ",
+  "ㄵ",
+  "ㄶ",
+  "ㄷ",
+  "ㄹ",
+  "ㄺ",
+  "ㄻ",
+  "ㄼ",
+  "ㄽ",
+  "ㄾ",
+  "ㄿ",
+  "ㅀ",
+  "ㅁ",
+  "ㅂ",
+  "ㅄ",
+  "ㅅ",
+  "ㅆ",
+  "ㅇ",
+  "ㅈ",
+  "ㅊ",
+  "ㅋ",
+  "ㅌ",
+  "ㅍ",
+  "ㅎ",
+] as const;
+
+const HANGUL_COMPOUND_VOWELS = new Map<string, string>([
+  ["ㅗㅏ", "ㅘ"],
+  ["ㅗㅐ", "ㅙ"],
+  ["ㅗㅣ", "ㅚ"],
+  ["ㅜㅓ", "ㅝ"],
+  ["ㅜㅔ", "ㅞ"],
+  ["ㅜㅣ", "ㅟ"],
+  ["ㅡㅣ", "ㅢ"],
+]);
+
+const HANGUL_COMPOUND_TAILS = new Map<string, string>([
+  ["ㄱㅅ", "ㄳ"],
+  ["ㄴㅈ", "ㄵ"],
+  ["ㄴㅎ", "ㄶ"],
+  ["ㄹㄱ", "ㄺ"],
+  ["ㄹㅁ", "ㄻ"],
+  ["ㄹㅂ", "ㄼ"],
+  ["ㄹㅅ", "ㄽ"],
+  ["ㄹㅌ", "ㄾ"],
+  ["ㄹㅍ", "ㄿ"],
+  ["ㄹㅎ", "ㅀ"],
+  ["ㅂㅅ", "ㅄ"],
+]);
+
+const HANGUL_LEAD_INDEX = new Map<string, number>(
+  HANGUL_LEADS.map((value, index) => [value, index]),
+);
+const HANGUL_VOWEL_INDEX = new Map<string, number>(
+  HANGUL_VOWELS.map((value, index) => [value, index]),
+);
+const HANGUL_TAIL_INDEX = new Map<string, number>(
+  HANGUL_TAILS.map((value, index) => [value, index]),
+);
+
+function composeHangulSyllable(lead: string, vowel: string, tail = ""): string {
+  const leadIndex = HANGUL_LEAD_INDEX.get(lead);
+  const vowelIndex = HANGUL_VOWEL_INDEX.get(vowel);
+  const tailIndex = HANGUL_TAIL_INDEX.get(tail);
+  if (leadIndex == null || vowelIndex == null || tailIndex == null) {
+    return `${lead}${vowel}${tail}`;
+  }
+  return String.fromCharCode(
+    0xac00 + (leadIndex * 21 + vowelIndex) * 28 + tailIndex,
+  );
+}
+
+function readHangulVowel(
+  chars: string[],
+  index: number,
+): { value: string; length: number } | null {
+  const first = chars[index];
+  const second = chars[index + 1];
+  if (!first || !HANGUL_VOWEL_INDEX.has(first)) return null;
+  if (second) {
+    const compound = HANGUL_COMPOUND_VOWELS.get(`${first}${second}`);
+    if (compound) return { value: compound, length: 2 };
+  }
+  return { value: first, length: 1 };
+}
+
+export function composeCompatibilityHangulJamo(value: string): string {
+  if (!containsHangulJamo(value)) return value;
+
+  const chars = Array.from(value);
+  let output = "";
+  let index = 0;
+
+  while (index < chars.length) {
+    const lead = chars[index];
+    const vowel = readHangulVowel(chars, index + 1);
+
+    if (!lead || !HANGUL_LEAD_INDEX.has(lead) || !vowel) {
+      output += chars[index] ?? "";
+      index += 1;
+      continue;
+    }
+
+    let tail = "";
+    let tailLength = 0;
+    const tailStart = index + 1 + vowel.length;
+    const firstTail = chars[tailStart];
+
+    if (firstTail && HANGUL_TAIL_INDEX.has(firstTail)) {
+      const nextStartsSyllable = Boolean(readHangulVowel(chars, tailStart + 1));
+      if (!nextStartsSyllable) {
+        const secondTail = chars[tailStart + 1];
+        const compoundTail =
+          secondTail && HANGUL_COMPOUND_TAILS.get(`${firstTail}${secondTail}`);
+        const compoundIsFinal =
+          compoundTail && !readHangulVowel(chars, tailStart + 2);
+
+        if (compoundTail && compoundIsFinal) {
+          tail = compoundTail;
+          tailLength = 2;
+        } else {
+          tail = firstTail;
+          tailLength = 1;
+        }
+      }
+    }
+
+    output += composeHangulSyllable(lead, vowel.value, tail);
+    index += 1 + vowel.length + tailLength;
+  }
+
+  return output;
+}
