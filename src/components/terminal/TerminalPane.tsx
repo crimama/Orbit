@@ -1,15 +1,11 @@
 "use client";
 
 import {
-  useCallback,
-  useEffect,
-  useRef,
   useState,
   type DragEvent,
 } from "react";
 import TerminalView from "./TerminalView";
-import VirtualKeyboard from "@/components/mobile/VirtualKeyboard";
-import MobileChatTerminal from "./MobileChatTerminal";
+import MobileTerminalShell from "@/components/mobile/MobileTerminalShell";
 import { useMobile } from "@/lib/hooks/useMobile";
 import type { OrbitSocket } from "@/lib/socketClient";
 import type { SessionInfo, WorkspaceLayoutInfo } from "@/lib/types";
@@ -79,22 +75,8 @@ export default function TerminalPane({
   const [dropRegion, setDropRegion] = useState<
     "top" | "bottom" | "left" | "right" | "center" | null
   >(null);
-  const [keyboardInset, setKeyboardInset] = useState(0);
-  const [chatMode, setChatMode] = useState(false);
   const { isMobile } = useMobile();
   const projectColor = currentSession?.projectColor;
-  const sendInputRef = useRef<((data: string) => void) | null>(null);
-
-  const handleInputReady = useCallback(
-    (sendInput: ((data: string) => void) | null) => {
-      sendInputRef.current = sendInput;
-    },
-    [],
-  );
-
-  const handleVirtualKey = useCallback((data: string) => {
-    sendInputRef.current?.(data);
-  }, []);
 
   const readDraggedSessionId = (e: DragEvent<HTMLDivElement>) => {
     const custom = e.dataTransfer.getData("application/x-orbit-session-id");
@@ -150,40 +132,6 @@ export default function TerminalPane({
     const types = Array.from(e.dataTransfer.types);
     return types.includes("application/x-orbit-pane-id");
   };
-
-  const keyboardEnabled = isMobile && Boolean(sessionId && socket);
-
-  useEffect(() => {
-    if (!keyboardEnabled || typeof window === "undefined") {
-      setKeyboardInset(0);
-      return;
-    }
-
-    const viewport = window.visualViewport;
-    if (!viewport) {
-      setKeyboardInset(0);
-      return;
-    }
-
-    const updateInset = () => {
-      const occupied = Math.max(
-        0,
-        window.innerHeight - viewport.height - viewport.offsetTop,
-      );
-      setKeyboardInset(Math.round(occupied));
-    };
-
-    updateInset();
-    viewport.addEventListener("resize", updateInset);
-    viewport.addEventListener("scroll", updateInset);
-    window.addEventListener("resize", updateInset);
-
-    return () => {
-      viewport.removeEventListener("resize", updateInset);
-      viewport.removeEventListener("scroll", updateInset);
-      window.removeEventListener("resize", updateInset);
-    };
-  }, [keyboardEnabled]);
 
   return (
     <div
@@ -341,18 +289,6 @@ export default function TerminalPane({
         )}
 
         <div className="ml-auto flex items-center gap-0.5">
-          {isMobile && sessionId && socket && (
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                setChatMode((prev) => !prev);
-              }}
-              title={chatMode ? "Switch to Terminal" : "Switch to Chat"}
-              className="rounded px-1.5 py-0.5 text-[11px] text-neutral-500 hover:bg-neutral-700 hover:text-neutral-200"
-            >
-              {chatMode ? "Term" : "Chat"}
-            </button>
-          )}
           <span
             title="Drag pane"
             className="cursor-grab rounded px-1 py-0.5 text-xs text-neutral-600"
@@ -409,25 +345,16 @@ export default function TerminalPane({
       </div>
 
       {/* Terminal or placeholder */}
-      <div
-        className="flex min-h-0 flex-1 flex-col"
-        style={
-          keyboardEnabled && keyboardInset > 0
-            ? { paddingBottom: keyboardInset }
-            : undefined
-        }
-      >
+      <div className="flex min-h-0 flex-1 flex-col">
         <div className="min-h-0 flex-1 overflow-hidden">
           {sessionId && socket ? (
-            isMobile && chatMode ? (
-              <MobileChatTerminal
-                key={`${paneId}-${sessionId}-chat`}
+            isMobile ? (
+              <MobileTerminalShell
+                key={`${paneId}-${sessionId}-mobile`}
                 sessionId={sessionId}
                 socket={socket}
                 connected={connected}
-                yoloMode={false}
                 onExit={onExit}
-                onInputReady={handleInputReady}
               />
             ) : (
               <div
@@ -440,7 +367,6 @@ export default function TerminalPane({
                   socket={socket}
                   connected={connected}
                   onExit={onExit}
-                  onInputReady={handleInputReady}
                 />
               </div>
             )
@@ -452,10 +378,6 @@ export default function TerminalPane({
             </div>
           )}
         </div>
-        <VirtualKeyboard
-          visible={isMobile && sessionId != null && socket != null && !chatMode}
-          onKey={handleVirtualKey}
-        />
       </div>
     </div>
   );
