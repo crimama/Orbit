@@ -32,6 +32,20 @@ test("commits compatibility jamo draft before Enter", () => {
   });
 });
 
+test("repairs mixed complete syllable and jamo Korean draft before sending", () => {
+  assert.deepEqual(
+    resolveMobileDraftCommit(
+      "안ㄴㅕㅇ하ㅅㅔㅇㅛ 직ㅡㅁ으ㄴ 어ㄸㅓㄴ강ㅛ",
+      "\r",
+    ),
+    {
+      payloads: ["안녕하세요 지금은 어떤가요\r"],
+      clearDraft: true,
+      refocus: true,
+    },
+  );
+});
+
 test("appends printable virtual key to current Korean draft", () => {
   assert.deepEqual(resolveMobileControlInput("안녕", "/"), {
     payloads: ["안녕/"],

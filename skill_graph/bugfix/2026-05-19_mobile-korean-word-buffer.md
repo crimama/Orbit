@@ -14,6 +14,8 @@ Mobile terminal input could split Korean IME output into a mix of complete Hangu
 - Show a small pending Korean preview while the token is buffered, then send the composed text to the PTY at the boundary.
 - For the mobile shell, use a visible native textarea composer and disable direct xterm stdin. This lets the browser finish Korean IME composition normally and sends only the committed command text to the PTY.
 - Move native composer send decisions into a pure helper so Korean draft + Enter/Tab/virtual-key/control behavior is directly regression-tested.
+- Keep the visible mobile textarea uncontrolled. Mobile Korean IMEs can be disrupted when React rewrites `value` during composition; Orbit now reads the DOM value only at send/control boundaries and clears it only after sending.
+- Normalize mobile composer drafts by decomposing complete Hangul syllables before recomposing compatibility jamo. This repairs mixed strings such as `안ㄴㅕㅇ하ㅅㅔㅇㅛ 직ㅡㅁ으ㄴ 어ㄸㅓㄴ강ㅛ` into `안녕하세요 지금은 어떤가요` before the PTY receives them.
 
 ## Verification
 
@@ -26,3 +28,5 @@ Mobile terminal input could split Korean IME output into a mix of complete Hangu
 - `DATABASE_URL=file:/tmp/orbit-mobile-native-ime-composer-build.db npm run build`
 - `npx tsx --test tests/mobile-terminal-composer.test.ts`
 - `DATABASE_URL=file:/tmp/orbit-mobile-composer-send-model-build.db npm run build`
+- `npx tsx --test tests/mobile-terminal-composer.test.ts tests/hangul-jamo.test.ts`
+- `DATABASE_URL=file:/tmp/orbit-mobile-uncontrolled-ime-build.db npm run build`
