@@ -1,6 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useCallback, useState } from "react";
+import {
+  useEffect,
+  useRef,
+  useCallback,
+  useState,
+  type CompositionEvent as ReactCompositionEvent,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 import pako from "pako";
 import type { OrbitSocket } from "@/lib/socketClient";
 import { useTheme } from "@/lib/hooks/useTheme";
@@ -21,6 +29,7 @@ interface TerminalViewProps {
   bufferImeInput?: boolean;
   resizeSignal?: number;
   mobileViewport?: boolean;
+  mobileInputShim?: boolean;
 }
 
 const TOUCH_TAP_THRESHOLD_PX = 10;
@@ -45,6 +54,7 @@ export default function TerminalView({
   bufferImeInput = false,
   resizeSignal = 0,
   mobileViewport = false,
+  mobileInputShim = false,
 }: TerminalViewProps) {
   const { socket: fallbackSocket, connected: fallbackConnected } = useSocket();
   const { theme } = useTheme();
@@ -61,6 +71,15 @@ export default function TerminalView({
   const fontSizeRef = useRef(fontSize);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const prevConnectedRef = useRef(activeConnected);
+  const mobileInputRef = useRef<HTMLTextAreaElement>(null);
+  const mobileInputSendRef = useRef<((data: string) => void) | null>(null);
+  const mobileInputComposingRef = useRef(false);
+  const mobileCompositionDraftRef = useRef("");
+  const mobileSuppressRef = useRef<{ value: string; until: number }>({
+    value: "",
+    until: 0,
+  });
+  const shouldUseMobileInputShim = mobileViewport && mobileInputShim;
 
   useEffect(() => {
     onExitRef.current = onExit;
@@ -95,6 +114,167 @@ export default function TerminalView({
       });
     });
   }, [handleResize]);
+
+  const resetMobileInput = useCallback(() => {
+    const input = mobileInputRef.current;
+    if (!input || mobileInputComposingRef.current) return;
+    input.value = "";
+    try {
+      input.setSelectionRange(0, 0);
+    } catch {
+      // Hidden mobile textareas can reject selection changes in some browsers.
+    }
+  }, []);
+
+  const focusMobileInput = useCallback(() => {
+    if (!shouldUseMobileInputShim) return;
+    resetMobileInput();
+    mobileInputRef.current?.focus({ preventScroll: true });
+  }, [resetMobileInput, shouldUseMobileInputShim]);
+
+  const sendMobileInput = useCallback(
+    (data: string) => {
+      if (!data) return;
+      mobileInputSendRef.current?.(data);
+      window.setTimeout(resetMobileInput, 0);
+    },
+    [resetMobileInput],
+  );
+
+  const shouldSuppressMobileInput = useCallback((data: string) => {
+    const suppress = mobileSuppressRef.current;
+    return Boolean(
+      data && data === suppress.value && Date.now() < suppress.until,
+    );
+  }, []);
+
+  const markMobileInputCommitted = useCallback((data: string) => {
+    mobileSuppressRef.current = {
+      value: data,
+      until: Date.now() + IME_DUPLICATE_SUPPRESS_MS,
+    };
+  }, []);
+
+  const handleMobileCompositionStart = useCallback(() => {
+    mobileInputComposingRef.current = true;
+    mobileCompositionDraftRef.current = "";
+  }, []);
+
+  const handleMobileCompositionUpdate = useCallback(
+    (event: ReactCompositionEvent<HTMLTextAreaElement>) => {
+      mobileCompositionDraftRef.current = event.data;
+    },
+    [],
+  );
+
+  const handleMobileCompositionEnd = useCallback(
+    (event: ReactCompositionEvent<HTMLTextAreaElement>) => {
+      const input = event.currentTarget;
+      const composedText =
+        event.data || mobileCompositionDraftRef.current || input.value;
+      mobileInputComposingRef.current = false;
+      mobileCompositionDraftRef.current = "";
+      input.value = "";
+      try {
+        input.setSelectionRange(0, 0);
+      } catch {
+        // Hidden mobile textareas can reject selection changes in some browsers.
+      }
+      if (!composedText) return;
+
+      markMobileInputCommitted(composedText);
+      sendMobileInput(composedText);
+    },
+    [markMobileInputCommitted, sendMobileInput],
+  );
+
+  const handleMobileBeforeInput = useCallback(
+    (event: FormEvent<HTMLTextAreaElement>) => {
+      const nativeEvent = event.nativeEvent as InputEvent;
+      if (
+        mobileInputComposingRef.current ||
+        nativeEvent.isComposing ||
+        nativeEvent.inputType === "insertCompositionText"
+      ) {
+        return;
+      }
+
+      if (nativeEvent.inputType === "insertLineBreak") {
+        event.preventDefault();
+        sendMobileInput("\r");
+        return;
+      }
+
+      if (nativeEvent.inputType === "deleteContentBackward") {
+        event.preventDefault();
+        sendMobileInput("\x7f");
+        return;
+      }
+
+      if (nativeEvent.inputType === "deleteContentForward") {
+        event.preventDefault();
+        sendMobileInput("\x1b[3~");
+        return;
+      }
+
+      if (
+        nativeEvent.inputType === "insertText" ||
+        nativeEvent.inputType === "insertFromPaste"
+      ) {
+        const data = nativeEvent.data || event.currentTarget.value;
+        if (shouldSuppressMobileInput(data)) {
+          event.preventDefault();
+          resetMobileInput();
+          return;
+        }
+        if (!data) return;
+        event.preventDefault();
+        sendMobileInput(data);
+      }
+    },
+    [resetMobileInput, sendMobileInput, shouldSuppressMobileInput],
+  );
+
+  const handleMobileInput = useCallback(
+    (event: FormEvent<HTMLTextAreaElement>) => {
+      if (mobileInputComposingRef.current) return;
+      const nativeEvent = event.nativeEvent as InputEvent;
+      const data = nativeEvent.data || event.currentTarget.value;
+      if (!data) {
+        resetMobileInput();
+        return;
+      }
+      if (shouldSuppressMobileInput(data)) {
+        resetMobileInput();
+        return;
+      }
+      sendMobileInput(data);
+    },
+    [resetMobileInput, sendMobileInput, shouldSuppressMobileInput],
+  );
+
+  const handleMobileKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLTextAreaElement>) => {
+      if (mobileInputComposingRef.current || event.nativeEvent.isComposing) {
+        return;
+      }
+
+      if (event.key === "Enter") {
+        event.preventDefault();
+        sendMobileInput("\r");
+      } else if (event.key === "Backspace") {
+        event.preventDefault();
+        sendMobileInput("\x7f");
+      } else if (event.key === "Tab") {
+        event.preventDefault();
+        sendMobileInput("\t");
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        sendMobileInput("\x1b");
+      }
+    },
+    [sendMobileInput],
+  );
 
   useEffect(() => {
     if (!containerRef.current || !activeSocket) return;
@@ -162,6 +342,7 @@ export default function TerminalView({
     const sendInput = (data: string) => {
       socket.emit("terminal-data", data);
     };
+    mobileInputSendRef.current = sendInput;
 
     const resetHelperTextarea = () => {
       const helper = helperTextarea;
@@ -176,10 +357,12 @@ export default function TerminalView({
 
     const sendInputFromMobileControl = (data: string) => {
       resetHelperTextarea();
+      resetMobileInput();
       imeComposing = false;
       imeDraft = "";
       sendInput(data);
       window.setTimeout(resetHelperTextarea, 0);
+      window.setTimeout(resetMobileInput, 0);
     };
 
     const shouldSuppressInputData = (data: string) => {
@@ -229,7 +412,8 @@ export default function TerminalView({
     const moveCursorToTouch = (clientX: number, clientY: number) => {
       const term = termRef.current;
       const container = containerRef.current;
-      if (!term || !container || disableStdin) return;
+      if (!term || !container || disableStdin || shouldUseMobileInputShim)
+        return;
 
       const canvas =
         container.querySelector(".xterm-screen canvas") ??
@@ -319,6 +503,11 @@ export default function TerminalView({
           return;
         }
 
+        if (shouldUseMobileInputShim) {
+          focusMobileInput();
+          return;
+        }
+
         moveCursorToTouch(touch.clientX, touch.clientY);
       };
 
@@ -350,11 +539,11 @@ export default function TerminalView({
         imeDraft = "";
       };
 
-      const onCompositionUpdate = (event: CompositionEvent) => {
+      const onCompositionUpdate = (event: globalThis.CompositionEvent) => {
         imeDraft = event.data;
       };
 
-      const onCompositionEnd = (event: CompositionEvent) => {
+      const onCompositionEnd = (event: globalThis.CompositionEvent) => {
         const composedText = event.data || imeDraft || helper.value;
         imeComposing = false;
         imeDraft = "";
@@ -500,7 +689,7 @@ export default function TerminalView({
         minimumContrastRatio: 4.5,
         theme: getTerminalTheme(theme),
         allowProposedApi: true,
-        disableStdin,
+        disableStdin: disableStdin || shouldUseMobileInputShim,
       });
 
       const fitAddon = new FitAddon();
@@ -548,7 +737,11 @@ export default function TerminalView({
         sendInput(data);
       });
 
-      onInputReady?.(bufferImeInput ? sendInputFromMobileControl : sendInput);
+      onInputReady?.(
+        bufferImeInput || shouldUseMobileInputShim
+          ? sendInputFromMobileControl
+          : sendInput,
+      );
 
       // Session exit
       socket.on("session-exit", onSessionExit);
@@ -587,6 +780,7 @@ export default function TerminalView({
       socket.off("session-notify", onSessionNotify);
       socket.emit("session-detach");
       onInputReady?.(null);
+      mobileInputSendRef.current = null;
 
       termRef.current?.dispose();
       termRef.current = null;
@@ -602,6 +796,10 @@ export default function TerminalView({
     disableStdin,
     bufferImeInput,
     mobileViewport,
+    mobileInputShim,
+    shouldUseMobileInputShim,
+    focusMobileInput,
+    resetMobileInput,
   ]);
 
   // Re-attach session on socket reconnect without destroying the terminal
@@ -643,6 +841,7 @@ export default function TerminalView({
   return (
     <div
       className={`relative h-full w-full ${mobileViewport ? "mobile-terminal-view" : ""}`}
+      onClick={shouldUseMobileInputShim ? focusMobileInput : undefined}
       style={{
         backgroundColor: "var(--terminal-bg)",
         color: "var(--terminal-fg)",
@@ -650,6 +849,27 @@ export default function TerminalView({
       }}
     >
       <div ref={containerRef} className="h-full w-full" />
+      {shouldUseMobileInputShim ? (
+        <textarea
+          ref={mobileInputRef}
+          aria-label="Mobile terminal input"
+          autoCapitalize="none"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          inputMode="text"
+          rows={1}
+          onFocus={resetMobileInput}
+          onBlur={resetMobileInput}
+          onBeforeInput={handleMobileBeforeInput}
+          onInput={handleMobileInput}
+          onKeyDown={handleMobileKeyDown}
+          onCompositionStart={handleMobileCompositionStart}
+          onCompositionUpdate={handleMobileCompositionUpdate}
+          onCompositionEnd={handleMobileCompositionEnd}
+          className="mobile-terminal-ime-sink"
+        />
+      ) : null}
       {!ready && (
         <div
           className="absolute inset-0 z-10 flex items-center justify-center"

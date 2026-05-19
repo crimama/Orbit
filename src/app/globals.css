@@ -133,6 +133,24 @@
   touch-action: pan-y;
 }
 
+.mobile-terminal-ime-sink {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  z-index: 1;
+  width: 1px;
+  height: 1px;
+  border: 0;
+  padding: 0;
+  opacity: 0.01;
+  pointer-events: none;
+  color: transparent;
+  background: transparent;
+  caret-color: transparent;
+  resize: none;
+  outline: none;
+}
+
 [data-theme="warm"] [class~="bg-neutral-950"],
 [data-theme="warm"] [class~="bg-slate-950"],
 [data-theme="warm"] [class~="bg-[#0a0a0a]"] {

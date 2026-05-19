@@ -119,8 +119,8 @@ export default function MobileTerminalShell({
           onExit={onExit}
           onInputReady={handleInputReady}
           fontSize={fontSize}
-          bufferImeInput
           mobileViewport
+          mobileInputShim
           resizeSignal={resizeSignal}
         />
       </div>
