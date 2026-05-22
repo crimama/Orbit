@@ -1,5 +1,10 @@
 import path from "path";
 import { PROJECT_FILES_MAX_VIEW_BYTES } from "@/lib/constants";
+import {
+  getInlineFileViewerKind,
+  inlineFileViewerContentType,
+  looksLikeInlinePreviewFile,
+} from "@/lib/inlineFileViewer";
 import { readProjectFileBinary } from "@/server/files/projectFiles";
 import {
   fileRouteError,
@@ -8,7 +13,7 @@ import {
 } from "../_shared";
 
 function inlineFileName(filePath: string): string {
-  const name = path.posix.basename(filePath) || "document.pdf";
+  const name = path.posix.basename(filePath) || "preview";
   return name.replace(/["\\\r\n]/g, "_");
 }
 
@@ -17,20 +22,12 @@ function asciiFileName(fileName: string): string {
     .replace(/["\\\r\n]/g, "_")
     .replace(/[^\x20-\x7E]/g, "_")
     .trim();
-  return sanitized || "document.pdf";
+  return sanitized || "preview";
 }
 
 function inlineContentDisposition(filePath: string): string {
   const name = inlineFileName(filePath);
   return `inline; filename="${asciiFileName(name)}"; filename*=UTF-8''${encodeURIComponent(name)}`;
-}
-
-function isPdfPath(filePath: string): boolean {
-  return /\.pdf$/i.test(filePath.trim());
-}
-
-function looksLikePdf(buffer: Buffer): boolean {
-  return buffer.subarray(0, 5).toString("ascii") === "%PDF-";
 }
 
 type ByteRange =
@@ -72,6 +69,23 @@ function parseRange(value: string | null, size: number): ByteRange | null {
   return { ok: true, start, end: Math.min(end, size - 1) };
 }
 
+function previewSecurityHeaders(contentType: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    "Content-Type": contentType,
+    "X-Content-Type-Options": "nosniff",
+  };
+
+  if (contentType.startsWith("text/html")) {
+    headers["Content-Security-Policy"] =
+      "sandbox; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:";
+  } else if (contentType === "image/svg+xml") {
+    headers["Content-Security-Policy"] =
+      "sandbox; default-src 'none'; style-src 'unsafe-inline'";
+  }
+
+  return headers;
+}
+
 export async function GET(
   request: Request,
   { params }: { params: { id: string } },
@@ -82,9 +96,11 @@ export async function GET(
   try {
     const url = new URL(request.url);
     const requestedPath = url.searchParams.get("path") ?? "";
-    if (!isPdfPath(requestedPath)) {
+    const viewerKind = getInlineFileViewerKind(requestedPath);
+    const contentType = inlineFileViewerContentType(requestedPath);
+    if (!viewerKind || !contentType) {
       return Response.json(
-        { error: "Only PDF files can be viewed inline" },
+        { error: "Only PDF, image, and HTML files can be viewed inline" },
         { status: 415 },
       );
     }
@@ -94,9 +110,10 @@ export async function GET(
       requestedPath,
       PROJECT_FILES_MAX_VIEW_BYTES,
     );
-    if (!looksLikePdf(data.buffer)) {
+    const resolvedPath = data.path || requestedPath;
+    if (!looksLikeInlinePreviewFile(resolvedPath, data.buffer)) {
       return Response.json(
-        { error: "File does not look like a valid PDF" },
+        { error: `File does not look like a valid ${viewerKind} file` },
         { status: 415 },
       );
     }
@@ -105,11 +122,8 @@ export async function GET(
     const baseHeaders = {
       "Accept-Ranges": "bytes",
       "Cache-Control": "private, no-store",
-      "Content-Disposition": inlineContentDisposition(
-        data.path || requestedPath,
-      ),
-      "Content-Type": "application/pdf",
-      "X-Content-Type-Options": "nosniff",
+      "Content-Disposition": inlineContentDisposition(resolvedPath),
+      ...previewSecurityHeaders(contentType),
     };
     if (range && !range.ok) {
       return new Response(null, {

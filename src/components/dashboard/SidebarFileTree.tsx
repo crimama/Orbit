@@ -9,6 +9,7 @@ import type {
   ProjectFileSearchResponse,
   ProjectFileUploadResponse,
 } from "@/lib/types";
+import { isInlinePreviewPath } from "@/lib/inlineFileViewer";
 import ProjectDirPicker from "./ProjectDirPicker";
 
 interface FileEntry {
@@ -33,7 +34,7 @@ interface SidebarFileTreeProps {
     path: string,
     content: string,
     mtimeMs: number,
-    viewer?: "editor" | "pdf",
+    viewer?: "editor" | "preview",
   ) => void;
   onDirChange?: (dir: string) => void;
 }
@@ -204,8 +205,8 @@ export default function SidebarFileTree({
   const openFile = useCallback(
     async (filePath: string) => {
       if (!onFileOpen) return;
-      if (/\.pdf$/i.test(filePath)) {
-        onFileOpen(filePath, "", 0, "pdf");
+      if (isInlinePreviewPath(filePath)) {
+        onFileOpen(filePath, "", 0, "preview");
         return;
       }
       setLoadingFile(filePath);

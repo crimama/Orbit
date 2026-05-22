@@ -18,6 +18,7 @@ import { useTheme } from "@/lib/hooks/useTheme";
 import { useSocket } from "@/lib/useSocket";
 import { useToast } from "@/hooks/useToast";
 import { useConfirmContext } from "@/components/ui/ConfirmDialog";
+import { isInlinePreviewPath } from "@/lib/inlineFileViewer";
 import type {
   ProjectInfo,
   SessionInfo,
@@ -213,7 +214,7 @@ export default function Dashboard() {
   const [viewedFile, setViewedFile] = useState<{
     projectId: string;
     path: string;
-    viewer: "editor" | "pdf";
+    viewer: "editor" | "preview";
     content: string;
     mtimeMs: number;
     requestId: string;
@@ -257,7 +258,7 @@ export default function Dashboard() {
       path: string,
       content: string,
       mtimeMs: number,
-      viewer: "editor" | "pdf" = "editor",
+      viewer: "editor" | "preview" = "editor",
     ) => {
       if (!selectedProject) return;
 
@@ -905,11 +906,11 @@ export default function Dashboard() {
       setProjectPaneMode("files");
       setPaletteOpen(false);
 
-      if (/\.pdf$/i.test(file.path)) {
+      if (isInlinePreviewPath(file.path)) {
         setViewedFile({
           projectId: project.id,
           path: file.path,
-          viewer: "pdf",
+          viewer: "preview",
           content: "",
           mtimeMs: file.mtimeMs,
           requestId: `${Date.now()}-${Math.random().toString(16).slice(2)}`,

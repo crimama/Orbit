@@ -1,6 +1,13 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   createLeaf,
   splitPane,
@@ -12,6 +19,7 @@ import {
   type PaneNode,
 } from "@/lib/paneTree";
 import { PROJECT_FILES_MAX_EDIT_BYTES } from "@/lib/constants";
+import { isInlinePreviewPath } from "@/lib/inlineFileViewer";
 import type {
   ApiError,
   ApiResponse,
@@ -21,7 +29,7 @@ import type {
   ProjectFileWriteResponse,
 } from "@/lib/types";
 import SplitDivider from "@/components/terminal/SplitDivider";
-import PdfViewer from "@/components/dashboard/PdfViewer";
+import InlineFileViewer from "@/components/dashboard/InlineFileViewer";
 import CodeEditor, { languageFromPath } from "./CodeEditor";
 
 type FileDoc = {
@@ -34,10 +42,6 @@ type FileDoc = {
 };
 
 type DirectoryMap = Record<string, ProjectFileEntryInfo[]>;
-
-function isPdfPath(filePath: string | null | undefined): boolean {
-  return /\.pdf$/i.test(filePath ?? "");
-}
 
 interface ProjectFilesPanelProps {
   projectId: string;
@@ -180,8 +184,8 @@ function FilePaneRenderer({
                 Select a file
               </p>
             </div>
-          ) : isPdfPath(doc.path) ? (
-            <PdfViewer projectId={projectId} filePath={doc.path} />
+          ) : isInlinePreviewPath(doc.path) ? (
+            <InlineFileViewer projectId={projectId} filePath={doc.path} />
           ) : doc.isBinary ? (
             <div className="flex h-full items-center justify-center bg-slate-100 text-sm text-slate-600">
               Binary file is not editable.
@@ -379,7 +383,7 @@ export default function ProjectFilesPanel({
       setBusyPath(filePath);
       setError(null);
       try {
-        if (isPdfPath(filePath)) {
+        if (isInlinePreviewPath(filePath)) {
           setDocs((prev) => ({
             ...prev,
             [filePath]: {
@@ -962,13 +966,7 @@ export default function ProjectFilesPanel({
 
       return rows;
     },
-    [
-      currentPath,
-      directoryMap,
-      expandedDirs,
-      openFile,
-      toggleDirectory,
-    ],
+    [currentPath, directoryMap, expandedDirs, openFile, toggleDirectory],
   );
   const activeLeaf = findLeaf(tree, activePaneId);
   const focusedPath =
@@ -1028,8 +1026,11 @@ export default function ProjectFilesPanel({
             <div className="flex h-full items-center justify-center bg-slate-100 text-sm text-slate-600">
               Opening file...
             </div>
-          ) : isPdfPath(focusedDoc.path) ? (
-            <PdfViewer projectId={projectId} filePath={focusedDoc.path} />
+          ) : isInlinePreviewPath(focusedDoc.path) ? (
+            <InlineFileViewer
+              projectId={projectId}
+              filePath={focusedDoc.path}
+            />
           ) : focusedDoc.isBinary ? (
             <div className="flex h-full items-center justify-center bg-slate-100 text-sm text-slate-600">
               Binary file is not editable.

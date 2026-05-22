@@ -9,6 +9,10 @@ import type {
   ProjectFileReadResponse,
   ProjectFileSearchResponse,
 } from "@/lib/types";
+import {
+  inlineFileViewerLabel,
+  isInlinePreviewPath,
+} from "@/lib/inlineFileViewer";
 
 interface MobileFilesPanelProps {
   projectId: string | null;
@@ -43,13 +47,14 @@ function basename(path: string): string {
 }
 
 function isViewableAsset(path: string): boolean {
-  return /\.(pdf|png|jpe?g|gif|webp|svg)$/i.test(path);
+  return isInlinePreviewPath(path);
 }
 
 function fileBadge(entry: ProjectFileEntryInfo): string {
   if (entry.isDir) return "/";
-  if (/\.pdf$/i.test(entry.path)) return "PDF";
-  if (/\.(png|jpe?g|gif|webp|svg)$/i.test(entry.path)) return "IMG";
+  if (isInlinePreviewPath(entry.path)) {
+    return inlineFileViewerLabel(entry.path);
+  }
   const ext = entry.name.split(".").pop();
   if (ext && ext !== entry.name && ext.length <= 4) return ext.toUpperCase();
   return "TXT";
