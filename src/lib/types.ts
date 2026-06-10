@@ -31,11 +31,20 @@ export interface ServerToClientEvents {
   // Multi-agent coordination
   "task-update": (task: AgentTaskInfo) => void;
   "file-lock-change": (event: FileLockEvent) => void;
+  "scrollback-info": (info: {
+    sessionId: string;
+    totalLines: number;
+    hasMore: boolean;
+  }) => void;
 }
 
 export interface ClientToServerEvents {
   "dashboard-join": () => void;
   "terminal-data": (data: string) => void;
+  "terminal-broadcast-data": (data: {
+    sessionIds: string[];
+    data: string;
+  }) => void;
   "terminal-resize": (size: { cols: number; rows: number }) => void;
   "session-attach": (
     sessionId: string,
@@ -45,6 +54,10 @@ export interface ClientToServerEvents {
   "session-list": (
     projectId: string | null,
     callback: (sessions: SessionInfo[]) => void,
+  ) => void;
+  "request-scrollback": (
+    data: { sessionId: string; offset: number; limit?: number },
+    callback: (res: { ok: boolean; chunk: string; hasMore: boolean; error?: string }) => void,
   ) => void;
   // Phase 2: SSH
   "ssh-connect": (

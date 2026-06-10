@@ -35,7 +35,9 @@ function stripAnsi(str: string): string {
 export function startEventExtraction(
   sessionId: string,
   onEvent: (event: SessionEvent) => void,
+  options: { onlyErrors?: boolean } = {},
 ): () => void {
+  const { onlyErrors = false } = options;
   let destroyed = false;
   let unsubData: (() => void) | null = null;
   let buffer = "";
@@ -51,6 +53,9 @@ export function startEventExtraction(
 
     for (const line of lines) {
       for (const pattern of EVENT_PATTERNS) {
+        if (onlyErrors && pattern.type !== "error") {
+          continue;
+        }
         if (pattern.regex.test(line)) {
           onEvent({
             id: nextEventId(),

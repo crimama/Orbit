@@ -17,6 +17,7 @@ export function registerObservabilityHandlers(
 ): void {
   let cleanupExtraction: (() => void) | null = null;
   let broadcastTimer: ReturnType<typeof setInterval> | null = null;
+  let currentExtractionMode: "errors" | "full" | "none" = "none";
 
   function stopExtraction() {
     if (cleanupExtraction) {
@@ -27,36 +28,58 @@ export function registerObservabilityHandlers(
       clearInterval(broadcastTimer);
       broadcastTimer = null;
     }
+    currentExtractionMode = "none";
   }
 
-  function startMetrics(sessionId: string) {
-    if (cleanupExtraction) return; // already active
+  function startMetrics(sessionId: string, mode: "errors" | "full") {
+    if (cleanupExtraction && currentExtractionMode === mode) return;
 
-    cleanupExtraction = startEventExtraction(sessionId, (event) => {
-      const snapshot = sessionMetricsManager.record(event);
-      io.to(`metrics:${sessionId}`).emit("session-event", event);
-      io.to(`metrics:${sessionId}`).emit("session-metrics", snapshot);
+    if (cleanupExtraction) {
+      cleanupExtraction();
+      cleanupExtraction = null;
+    }
 
-      // Log significant events to audit trail
-      const auditType = AUDIT_EVENT_MAP[event.type];
-      if (auditType) {
-        void auditLogger.log({
-          eventType: auditType,
-          action: event.summary.slice(0, 120),
-          sessionId,
-        });
+    currentExtractionMode = mode;
+
+    cleanupExtraction = startEventExtraction(
+      sessionId,
+      (event) => {
+        const snapshot = sessionMetricsManager.record(event);
+        if (mode === "full") {
+          io.to(`metrics:${sessionId}`).emit("session-event", event);
+          io.to(`metrics:${sessionId}`).emit("session-metrics", snapshot);
+        }
+        if (event.type === "error") {
+          io.to(`session:${sessionId}`).emit("session-event", event);
+        }
+
+        const auditType = AUDIT_EVENT_MAP[event.type];
+        if (auditType) {
+          void auditLogger.log({
+            eventType: auditType,
+            action: event.summary.slice(0, 120),
+            sessionId,
+          });
+        }
+      },
+      { onlyErrors: mode === "errors" }
+    );
+
+    if (mode === "full") {
+      if (broadcastTimer) clearInterval(broadcastTimer);
+      broadcastTimer = setInterval(() => {
+        const snapshot = sessionMetricsManager.getSnapshot(sessionId);
+        io.to(`metrics:${sessionId}`).emit("session-metrics", snapshot);
+      }, OBS_METRICS_BROADCAST_INTERVAL_MS);
+    } else {
+      if (broadcastTimer) {
+        clearInterval(broadcastTimer);
+        broadcastTimer = null;
       }
-    });
-
-    // Periodic broadcast for duration updates
-    broadcastTimer = setInterval(() => {
-      const snapshot = sessionMetricsManager.getSnapshot(sessionId);
-      io.to(`metrics:${sessionId}`).emit("session-metrics", snapshot);
-    }, OBS_METRICS_BROADCAST_INTERVAL_MS);
+    }
   }
 
   socket.on("metrics-subscribe", async (sessionId, callback) => {
-    // Leave previous metrics room
     const prev = socket.data.subscribedMetricsSessionId;
     if (prev) {
       socket.leave(`metrics:${prev}`);
@@ -66,10 +89,7 @@ export function registerObservabilityHandlers(
     socket.data.subscribedMetricsSessionId = sessionId;
     await socket.join(`metrics:${sessionId}`);
 
-    // Start extraction if session is already attached
-    if (socket.data.attachedSessionId === sessionId) {
-      startMetrics(sessionId);
-    }
+    startMetrics(sessionId, "full");
 
     const snapshot = sessionMetricsManager.getSnapshot(sessionId);
     callback(snapshot);
@@ -80,16 +100,23 @@ export function registerObservabilityHandlers(
     if (socket.data.subscribedMetricsSessionId === sessionId) {
       socket.data.subscribedMetricsSessionId = null;
     }
-    stopExtraction();
+    if (socket.data.attachedSessionId === sessionId) {
+      startMetrics(sessionId, "errors");
+    } else {
+      stopExtraction();
+    }
   });
 
-  // Auto-start extraction when session is attached and metrics subscribed
   socket.on("session-attach", () => {
     process.nextTick(() => {
       const sessionId = socket.data.attachedSessionId;
       const metricsSessionId = socket.data.subscribedMetricsSessionId;
-      if (sessionId && metricsSessionId === sessionId && !cleanupExtraction) {
-        startMetrics(sessionId);
+      if (sessionId) {
+        if (metricsSessionId === sessionId) {
+          startMetrics(sessionId, "full");
+        } else {
+          startMetrics(sessionId, "errors");
+        }
       }
     });
   });

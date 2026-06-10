@@ -377,6 +377,42 @@ function hexToRgba(hex: string, alpha: number) {
   return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
 }
 
+const hasPanel = (node: WorkspaceLayoutNode, panelId: string): boolean => {
+  if (node.type === "leaf") {
+    return node.panel.id === panelId;
+  }
+  return hasPanel(node.first, panelId) || hasPanel(node.second, panelId);
+};
+
+const findParentSplit = (
+  node: WorkspaceLayoutNode,
+  targetPanelId: string,
+): { splitId: string; direction: SplitDirection; isFirst: boolean } | null => {
+  if (node.type === "leaf") return null;
+
+  if (hasPanel(node.first, targetPanelId)) {
+    const deeper = findParentSplit(node.first, targetPanelId);
+    if (deeper) return deeper;
+    return {
+      splitId: node.id,
+      direction: node.direction,
+      isFirst: true,
+    };
+  }
+
+  if (hasPanel(node.second, targetPanelId)) {
+    const deeper = findParentSplit(node.second, targetPanelId);
+    if (deeper) return deeper;
+    return {
+      splitId: node.id,
+      direction: node.direction,
+      isFirst: false,
+    };
+  }
+
+  return null;
+};
+
 export default function BorderlessWorkspace({
   sessions,
   selectedProject,
@@ -395,6 +431,8 @@ export default function BorderlessWorkspace({
     createLeaf({ id: "panel-1", activeTabId: null }),
   );
   const [activePanelId, setActivePanelId] = useState("panel-1");
+  const [isPrefixActive, setIsPrefixActive] = useState(false);
+  const prefixTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [mountedBrowserTabs, setMountedBrowserTabs] = useState<
     Record<string, string[]>
   >({});
@@ -1088,14 +1126,171 @@ export default function BorderlessWorkspace({
     setActivePanelId(result.focusPanelId);
   };
 
-  const handleResize = (splitId: string, delta: number) => {
+  const handleResize = useCallback((splitId: string, delta: number) => {
     setLayout((prev) =>
       mapSplit(prev, splitId, (node) => ({
         ...node,
         ratio: Math.max(0.1, Math.min(0.9, node.ratio + delta)),
       })),
     );
-  };
+  }, []);
+
+  const handleKeyboardFocusMove = useCallback((direction: "Left" | "Right" | "Up" | "Down") => {
+    const activeEl = document.getElementById(activePanelId);
+    if (!activeEl) return;
+
+    const activeRect = activeEl.getBoundingClientRect();
+    const activeCenter = {
+      x: activeRect.left + activeRect.width / 2,
+      y: activeRect.top + activeRect.height / 2,
+    };
+
+    const candidates = panels
+      .filter((p) => p.id !== activePanelId)
+      .map((p) => {
+        const el = document.getElementById(p.id);
+        if (!el) return null;
+        const rect = el.getBoundingClientRect();
+        return {
+          id: p.id,
+          center: {
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2,
+          },
+        };
+      })
+      .filter((c): c is NonNullable<typeof c> => c !== null);
+
+    let bestCandidateId: string | null = null;
+    let minDistance = Infinity;
+
+    for (const c of candidates) {
+      const dx = c.center.x - activeCenter.x;
+      const dy = c.center.y - activeCenter.y;
+
+      let isValid = false;
+      let dist = Infinity;
+
+      if (direction === "Left") {
+        isValid = dx < -10;
+        dist = -dx + Math.abs(dy) * 2;
+      } else if (direction === "Right") {
+        isValid = dx > 10;
+        dist = dx + Math.abs(dy) * 2;
+      } else if (direction === "Up") {
+        isValid = dy < -10;
+        dist = -dy + Math.abs(dx) * 2;
+      } else if (direction === "Down") {
+        isValid = dy > 10;
+        dist = dy + Math.abs(dx) * 2;
+      }
+
+      if (isValid && dist < minDistance) {
+        minDistance = dist;
+        bestCandidateId = c.id;
+      }
+    }
+
+    if (bestCandidateId) {
+      setActivePanelId(bestCandidateId);
+      // Focus the inner terminal helper textarea or editor textarea to allow immediate keyboard typing
+      setTimeout(() => {
+        const panelEl = document.getElementById(bestCandidateId);
+        if (panelEl) {
+          const xtermTextarea = panelEl.querySelector("textarea.xterm-helper-textarea") as HTMLTextAreaElement | null;
+          if (xtermTextarea) {
+            xtermTextarea.focus();
+            return;
+          }
+          const anyTextarea = panelEl.querySelector("textarea") as HTMLTextAreaElement | null;
+          if (anyTextarea) {
+            anyTextarea.focus();
+            return;
+          }
+          const anyInput = panelEl.querySelector("input") as HTMLInputElement | null;
+          if (anyInput) {
+            anyInput.focus();
+          }
+        }
+      }, 20);
+    }
+  }, [activePanelId, panels]);
+
+  const handleKeyboardResize = useCallback((direction: "Left" | "Right" | "Up" | "Down") => {
+    const parentInfo = findParentSplit(layout, activePanelId);
+    if (!parentInfo) return;
+
+    const { splitId, direction: splitDir, isFirst } = parentInfo;
+    const delta = 0.05;
+
+    let ratioDelta = 0;
+    if (splitDir === "horizontal") {
+      if (direction === "Right") {
+        ratioDelta = isFirst ? delta : -delta;
+      } else if (direction === "Left") {
+        ratioDelta = isFirst ? -delta : delta;
+      }
+    } else {
+      if (direction === "Down") {
+        ratioDelta = isFirst ? delta : -delta;
+      } else if (direction === "Up") {
+        ratioDelta = isFirst ? -delta : delta;
+      }
+    }
+
+    if (ratioDelta !== 0) {
+      handleResize(splitId, ratioDelta);
+    }
+  }, [activePanelId, layout, handleResize]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key === "b" && !e.shiftKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsPrefixActive(true);
+
+        if (prefixTimerRef.current) clearTimeout(prefixTimerRef.current);
+        prefixTimerRef.current = setTimeout(() => {
+          setIsPrefixActive(false);
+        }, 3000);
+        return;
+      }
+
+      if (isPrefixActive) {
+        const isArrow = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key);
+        if (isArrow) {
+          e.preventDefault();
+          e.stopPropagation();
+
+          if (prefixTimerRef.current) clearTimeout(prefixTimerRef.current);
+          setIsPrefixActive(false);
+
+          const direction = e.key.replace("Arrow", "") as "Left" | "Right" | "Up" | "Down";
+
+          if (e.shiftKey) {
+            handleKeyboardResize(direction);
+          } else {
+            handleKeyboardFocusMove(direction);
+          }
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+      if (prefixTimerRef.current) clearTimeout(prefixTimerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    isPrefixActive,
+    activePanelId,
+    layout,
+    panels,
+    handleKeyboardFocusMove,
+    handleKeyboardResize,
+  ]);
 
   const renderTabBar = (panel: WorkspacePanel, panelIndex: number) => (
     <div className="flex min-h-8 items-center gap-2 bg-neutral-900 px-2 py-1 text-xs">
@@ -1261,9 +1456,12 @@ export default function BorderlessWorkspace({
     return (
       <section
         key={panel.id}
+        id={panel.id}
         className={`relative h-full min-h-0 w-full min-w-0 overflow-hidden border ${
           activePanelId === panel.id
-            ? "border-cyan-400 shadow-[0_0_0_1px_rgba(34,211,238,0.55)]"
+            ? isPrefixActive
+              ? "border-yellow-400 shadow-[0_0_0_1px_rgba(250,204,21,0.7)]"
+              : "border-cyan-400 shadow-[0_0_0_1px_rgba(34,211,238,0.55)]"
             : "border-transparent"
         }`}
         onMouseDown={() => setActivePanelId(panel.id)}

@@ -148,7 +148,7 @@ type GlobalFileIndexEntry = {
 
 type CommandPaletteItem = {
   id: string;
-  group: "project" | "session" | "file";
+  group: "project" | "session" | "file" | "system";
   label: string;
   description: string;
   keywords: string;
@@ -327,6 +327,43 @@ export default function Dashboard() {
     } finally {
       setSessionsLoaded(true);
     }
+  }, []);
+
+  // Restore past notifications from audit logs
+  useEffect(() => {
+    fetch("/api/audit?limit=30")
+      .then((res) => res.json())
+      .then((json: ApiResponse<import("@/lib/types").AuditLogInfo[]>) => {
+        if (!json || !("data" in json)) return;
+        const restored: SessionNotification[] = json.data
+          .filter(
+            (log) =>
+              log.eventType === "session_event_error" ||
+              log.eventType === "interceptor_pending"
+          )
+          .map((log) => {
+            let title = "System Notification";
+            if (log.eventType === "session_event_error") title = "Error Log Detected";
+            else if (log.eventType === "interceptor_pending") title = "Command Intercepted";
+
+            return {
+              sessionId: log.sessionId || "",
+              title,
+              body: log.action,
+              timestamp: log.createdAt,
+            };
+          });
+        setNotifications((prev) => {
+          const existingIds = new Set(prev.map((p) => `${p.sessionId}-${p.timestamp}`));
+          const filteredRestored = restored.filter(
+            (r) => !existingIds.has(`${r.sessionId}-${r.timestamp}`)
+          );
+          return [...prev, ...filteredRestored].sort(
+            (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+          );
+        });
+      })
+      .catch((err) => console.error("Failed to restore notifications:", err));
   }, []);
 
   useEffect(() => {
@@ -995,6 +1032,73 @@ export default function Dashboard() {
   const paletteItems = useMemo<CommandPaletteItem[]>(() => {
     const items: CommandPaletteItem[] = [];
 
+    // System Actions
+    items.push({
+      id: "system:theme-toggle",
+      group: "system",
+      label: `Switch Theme to ${theme === "default" ? "Warm" : "Default"}`,
+      description: "System · Toggle application color theme",
+      keywords: "theme warm default toggle color style",
+      action: () => {
+        setTheme(theme === "default" ? "warm" : "default");
+        setPaletteOpen(false);
+      },
+    });
+
+    items.push({
+      id: "system:ssh-register",
+      group: "system",
+      label: "Register New SSH Profile",
+      description: "System · Open SSH configuration manager",
+      keywords: "ssh register vault key profile config remote connection",
+      action: () => {
+        setAddProjectMode("ssh");
+        setSshFormMode("vault");
+        setPrefillSshProfileId(null);
+        setPaletteOpen(false);
+      },
+    });
+
+    items.push({
+      id: "system:quick-session",
+      group: "system",
+      label: "Create New Local Terminal Session",
+      description: "System · Spawns a new shell session instantly",
+      keywords: "terminal session local shell spawn create run",
+      action: () => {
+        void handleQuickCreateSession();
+        setPaletteOpen(false);
+      },
+    });
+
+    items.push({
+      id: "system:terminate-all",
+      group: "system",
+      label: "Terminate All Active Sessions",
+      description: "Danger · Instantly kills all running terminal processes",
+      keywords: "terminate kill stop clear clean shutdown exit all active sessions danger",
+      action: async () => {
+        const activeSessions = sessions.filter((s) => s.status === "active");
+        if (activeSessions.length === 0) {
+          toast.error("No active sessions to terminate");
+          setPaletteOpen(false);
+          return;
+        }
+        const confirmed = await confirm({
+          title: "Terminate All Sessions",
+          description: `Are you sure you want to terminate all ${activeSessions.length} active sessions?`,
+          confirmLabel: "Terminate All",
+          variant: "danger",
+        });
+        if (confirmed) {
+          for (const s of activeSessions) {
+            void handleTerminateSession(s.id);
+          }
+        }
+        setPaletteOpen(false);
+      },
+    });
+
     for (const project of projects) {
       items.push({
         id: `project:${project.id}`,
@@ -1040,9 +1144,15 @@ export default function Dashboard() {
     projects,
     sessions,
     globalFileIndex,
+    theme,
+    setTheme,
     handleSelectProject,
     openSessionInDashboard,
     openFileInProject,
+    handleQuickCreateSession,
+    handleTerminateSession,
+    confirm,
+    toast,
   ]);
 
   const paletteResults = useMemo(() => {

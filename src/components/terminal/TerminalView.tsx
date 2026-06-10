@@ -13,6 +13,7 @@ import pako from "pako";
 import type { OrbitSocket } from "@/lib/socketClient";
 import { useTheme } from "@/lib/hooks/useTheme";
 import { useSocket } from "@/lib/useSocket";
+import { useToast } from "@/hooks/useToast";
 import {
   getTerminalTheme,
   TERMINAL_FONT_FAMILY,
@@ -108,16 +109,60 @@ export default function TerminalView({
   const activeConnected = connected ?? fallbackConnected;
   const [ready, setReady] = useState(false);
   const [webglState, setWebglState] = useState<WebglState>("idle");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const toast = useToast();
+  const [selectionText, setSelectionText] = useState("");
+  const [selectionCoords, setSelectionCoords] = useState<{ x: number; y: number } | null>(null);
+  const [lastErrorEvent, setLastErrorEvent] = useState<import("@/lib/types").SessionEvent | null>(null);
+  const searchAddonRef = useRef<import("@xterm/addon-search").SearchAddon | null>(null);
   const [mobilePendingPreview, setMobilePendingPreview] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<import("@xterm/xterm").Terminal | null>(null);
   const fitAddonRef = useRef<import("@xterm/addon-fit").FitAddon | null>(null);
   const webglAddonRef = useRef<{ dispose(): void } | null>(null);
   const attachedRef = useRef(false);
+  const chunksRef = useRef<string[]>([]);
+  const scrollbackInfoRef = useRef<{ totalLines: number; hasMore: boolean; offset: number }>({
+    totalLines: 0,
+    hasMore: false,
+    offset: 0,
+  });
+  const hasReceivedInitialRef = useRef(false);
+  const isLoadingScrollbackRef = useRef(false);
   const onExitRef = useRef(onExit);
   const fontSizeRef = useRef(fontSize);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const prevConnectedRef = useRef(activeConnected);
+
+  const handleMouseUpOrTouchEnd = (e: React.MouseEvent | React.TouchEvent) => {
+    const term = termRef.current;
+    if (!term) return;
+    const text = term.getSelection().trim();
+    if (text) {
+      const container = containerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+
+      let clientX = 0;
+      let clientY = 0;
+      if ("changedTouches" in e) {
+        const touch = e.changedTouches[0] || e.touches[0];
+        clientX = touch?.clientX ?? 0;
+        clientY = touch?.clientY ?? 0;
+      } else {
+        clientX = (e as React.MouseEvent).clientX;
+        clientY = (e as React.MouseEvent).clientY;
+      }
+
+      setSelectionCoords({
+        x: clientX - rect.left,
+        y: clientY - rect.top - 40,
+      });
+    } else {
+      setSelectionCoords(null);
+    }
+  };
   const mobileInputRef = useRef<HTMLTextAreaElement>(null);
   const mobileInputSendRef = useRef<((data: string) => void) | null>(null);
   const mobileInputComposingRef = useRef(false);
@@ -577,6 +622,8 @@ export default function TerminalView({
     let detachTouchHandlers: (() => void) | null = null;
     let detachImeHandlers: (() => void) | null = null;
     let detachWebglLossListener: (() => void) | null = null;
+    let scrollDisposable: { dispose(): void } | null = null;
+    let selectionDisposable: { dispose(): void } | null = null;
     let imeComposing = false;
     let imeDraft = "";
     let lastImeCommit = "";
@@ -606,18 +653,97 @@ export default function TerminalView({
         new Notification(n.title, { body: n.body, icon: "/icon-192x192.png" });
       }
     };
+    const triggerScrollbackLoad = () => {
+      if (isLoadingScrollbackRef.current || !scrollbackInfoRef.current.hasMore) {
+        return;
+      }
+      isLoadingScrollbackRef.current = true;
+
+      const term = termRef.current;
+      if (!term) {
+        isLoadingScrollbackRef.current = false;
+        return;
+      }
+
+      socket.emit(
+        "request-scrollback",
+        {
+          sessionId,
+          offset: scrollbackInfoRef.current.offset,
+          limit: 500,
+        },
+        (res) => {
+          if (res.ok && res.chunk) {
+            const linesAdded = res.chunk.split("\n").length;
+            chunksRef.current.unshift(res.chunk);
+            scrollbackInfoRef.current.offset += linesAdded;
+            scrollbackInfoRef.current.hasMore = res.hasMore;
+
+            term.reset();
+            const fullHistory = chunksRef.current.join("\n");
+
+            term.write(fullHistory, () => {
+              term.scrollLines(linesAdded);
+              isLoadingScrollbackRef.current = false;
+            });
+          } else {
+            isLoadingScrollbackRef.current = false;
+          }
+        }
+      );
+    };
+
+    const onScrollbackInfo = (info: {
+      sessionId: string;
+      totalLines: number;
+      hasMore: boolean;
+    }) => {
+      if (info.sessionId !== sessionId) return;
+      scrollbackInfoRef.current = {
+        totalLines: info.totalLines,
+        hasMore: info.hasMore,
+        offset: 0,
+      };
+      chunksRef.current = [];
+      hasReceivedInitialRef.current = false;
+    };
+    socket.on("scrollback-info", onScrollbackInfo);
+
+    const onSessionEvent = (event: import("@/lib/types").SessionEvent) => {
+      if (event.sessionId !== sessionId) return;
+      if (event.type === "error") {
+        setLastErrorEvent(event);
+      }
+    };
+    socket.on("session-event", onSessionEvent);
+
     socket.on("session-notify", onSessionNotify);
 
     // Fallback: force ready after 5s
     const readyFallback = setTimeout(() => setReady(true), 5_000);
 
-    const onTerminalData = (data: string) => {
+    const handleInitialData = (data: string) => {
+      hasReceivedInitialRef.current = true;
+      chunksRef.current = [data];
+      scrollbackInfoRef.current.offset = data.split("\n").length;
       termRef.current?.write(data);
+    };
+
+    const onTerminalData = (data: string) => {
+      if (!hasReceivedInitialRef.current) {
+        handleInitialData(data);
+      } else {
+        termRef.current?.write(data);
+      }
     };
 
     const onCompressedData = (data: Buffer) => {
       const inflated = pako.inflate(new Uint8Array(data), { to: "string" });
-      termRef.current?.write(inflated);
+      if (!hasReceivedInitialRef.current) {
+        handleInitialData(inflated);
+      } else {
+        termRef.current?.write(inflated);
+      }
     };
 
     const onSessionExit = (sid: string, exitCode: number) => {
@@ -974,6 +1100,7 @@ export default function TerminalView({
 
       if (disposed || !containerRef.current) return;
 
+      const { SearchAddon } = await import("@xterm/addon-search");
       const term = new Terminal({
         cursorBlink: true,
         scrollback: 50_000,
@@ -991,12 +1118,42 @@ export default function TerminalView({
       const fitAddon = new FitAddon();
       term.loadAddon(fitAddon);
 
+      const searchAddon = new SearchAddon();
+      term.loadAddon(searchAddon);
+      searchAddonRef.current = searchAddon;
+
+      term.attachCustomKeyEventHandler((event) => {
+        if (event.ctrlKey && event.key === "f") {
+          event.preventDefault();
+          if (event.type === "keydown") {
+            setSearchOpen((prev) => !prev);
+          }
+          return false;
+        }
+        return true;
+      });
+
       term.open(containerRef.current!);
       fitAddon.fit();
 
       termRef.current = term;
       fitAddonRef.current = fitAddon;
       void initWebgl(term);
+
+      scrollDisposable = term.onScroll(() => {
+        const buffer = term.buffer.active;
+        if (buffer.viewportY === 0) {
+          triggerScrollbackLoad();
+        }
+      });
+
+      selectionDisposable = term.onSelectionChange(() => {
+        const text = term.getSelection().trim();
+        setSelectionText(text);
+        if (!text) {
+          setSelectionCoords(null);
+        }
+      });
 
       // Attach to session with retry (PTY may still be initializing)
       const tryAttach = (attempt: number) => {
@@ -1074,10 +1231,15 @@ export default function TerminalView({
       socket.off("session-exit", onSessionExit);
       socket.off("session-ready", onSessionReady);
       socket.off("session-notify", onSessionNotify);
+      socket.off("session-event", onSessionEvent);
+      socket.off("scrollback-info", onScrollbackInfo);
+      scrollDisposable?.dispose();
+      selectionDisposable?.dispose();
       socket.emit("session-detach");
       onInputReady?.(null);
       mobileInputSendRef.current = null;
 
+      searchAddonRef.current = null;
       termRef.current?.dispose();
       termRef.current = null;
       fitAddonRef.current = null;
@@ -1138,15 +1300,145 @@ export default function TerminalView({
 
   return (
     <div
-      className={`relative h-full w-full ${mobileViewport ? "mobile-terminal-view" : ""}`}
+      className={`relative h-full w-full bg-slate-950 ${mobileViewport ? "mobile-terminal-view" : ""}`}
       onClick={shouldUseMobileInputShim ? focusMobileInput : undefined}
       style={{
         backgroundColor: "var(--terminal-bg)",
         color: "var(--terminal-fg)",
         fontFamily: "var(--terminal-font-family)",
+        fontSize: `${fontSize}px`,
       }}
     >
-      <div ref={containerRef} className="h-full w-full" />
+      {lastErrorEvent && (
+        <div className="absolute bottom-4 left-4 right-4 z-30 flex items-center justify-between gap-3 rounded-lg border border-red-500/50 bg-red-950/95 px-3 py-2 text-xs text-red-200 shadow-2xl backdrop-blur-md transition-all duration-300">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <span className="shrink-0 flex h-4 w-4 items-center justify-center rounded-full bg-red-600 font-bold text-[10px] text-white">!</span>
+            <span className="font-semibold text-red-400 shrink-0">Error detected:</span>
+            <span className="truncate font-mono bg-red-950/50 px-1.5 py-0.5 rounded text-red-300">{lastErrorEvent.summary}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => {
+                window.dispatchEvent(
+                  new CustomEvent("orbit-ai-debug", {
+                    detail: {
+                      sessionId,
+                      errorSummary: lastErrorEvent.summary,
+                      errorRaw: lastErrorEvent.raw,
+                    },
+                  })
+                );
+                setLastErrorEvent(null);
+              }}
+              className="rounded bg-sky-600 hover:bg-sky-500 px-2.5 py-1 font-medium text-white transition-colors"
+            >
+              AI Debug
+            </button>
+            <button
+              onClick={() => setLastErrorEvent(null)}
+              className="rounded bg-slate-800 hover:bg-slate-700 px-2.5 py-1 text-slate-300 transition-colors"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+      {searchOpen && (
+        <div className="absolute right-4 top-4 z-30 flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/90 p-2 text-sm shadow-xl backdrop-blur-md">
+          <input
+            type="text"
+            placeholder="Search log..."
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              searchAddonRef.current?.findNext(e.target.value);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                if (e.shiftKey) {
+                  searchAddonRef.current?.findPrevious(searchQuery);
+                } else {
+                  searchAddonRef.current?.findNext(searchQuery);
+                }
+              } else if (e.key === "Escape") {
+                setSearchOpen(false);
+                termRef.current?.focus();
+              }
+            }}
+            className="w-40 rounded border border-slate-800 bg-slate-900 px-2 py-1 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+            autoFocus
+          />
+          <button
+            onClick={() => searchAddonRef.current?.findPrevious(searchQuery)}
+            className="rounded bg-slate-900 px-2 py-1 font-mono text-xs text-slate-300 hover:bg-slate-800 hover:text-white"
+            title="Search Previous (Shift+Enter)"
+          >
+            Prev
+          </button>
+          <button
+            onClick={() => searchAddonRef.current?.findNext(searchQuery)}
+            className="rounded bg-slate-900 px-2 py-1 font-mono text-xs text-slate-300 hover:bg-slate-800 hover:text-white"
+            title="Search Next (Enter)"
+          >
+            Next
+          </button>
+          <button
+            onClick={() => {
+              setSearchOpen(false);
+              termRef.current?.focus();
+            }}
+            className="rounded px-1.5 py-1 text-slate-400 hover:bg-slate-900 hover:text-white"
+          >
+            &times;
+          </button>
+        </div>
+      )}
+      {selectionCoords && selectionText && (
+        <div
+          className="absolute z-35 flex items-center gap-1 rounded bg-slate-900 border border-slate-700 px-1.5 py-1 shadow-lg text-[11px] text-white"
+          style={{
+            left: `${Math.max(10, Math.min(selectionCoords.x, (containerRef.current?.clientWidth ?? 0) - 130))}px`,
+            top: `${Math.max(10, selectionCoords.y)}px`,
+          }}
+        >
+          <button
+            onClick={() => {
+              navigator.clipboard.writeText(selectionText);
+              toast.success("Copied to clipboard!");
+              termRef.current?.clearSelection();
+              setSelectionCoords(null);
+            }}
+            className="rounded hover:bg-slate-800 px-2 py-0.5"
+          >
+            Copy
+          </button>
+          <div className="w-[1px] h-3 bg-slate-700" />
+          <button
+            onClick={() => {
+              window.dispatchEvent(
+                new CustomEvent("orbit-ai-debug", {
+                  detail: {
+                    sessionId,
+                    errorSummary: "Selected Log Summary",
+                    errorRaw: selectionText,
+                  },
+                })
+              );
+              termRef.current?.clearSelection();
+              setSelectionCoords(null);
+            }}
+            className="rounded hover:bg-slate-800 px-2 py-0.5 text-sky-400"
+          >
+            AI Summarize
+          </button>
+        </div>
+      )}
+      <div
+        ref={containerRef}
+        className="h-full w-full"
+        onMouseUp={handleMouseUpOrTouchEnd}
+        onTouchEnd={handleMouseUpOrTouchEnd}
+      />
       {shouldUseMobileInputShim ? (
         <textarea
           ref={mobileInputRef}

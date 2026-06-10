@@ -14,7 +14,7 @@ import type {
 
 interface HeldApproval extends PendingApproval {
   heldData: string;
-  timer: ReturnType<typeof setTimeout>;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 type PendingCallback = (approval: PendingApproval) => void;
@@ -179,7 +179,9 @@ class CommandInterceptor {
     const held = this.pendingApprovals.get(approvalId);
     if (!held) return null;
 
-    clearTimeout(held.timer);
+    if (held.timer) {
+      clearTimeout(held.timer);
+    }
     this.pendingApprovals.delete(approvalId);
 
     await auditLogger.log({
@@ -215,7 +217,9 @@ class CommandInterceptor {
   cancelPendingApprovals(sessionId: string): void {
     Array.from(this.pendingApprovals.entries()).forEach(([id, held]) => {
       if (held.sessionId === sessionId) {
-        clearTimeout(held.timer);
+        if (held.timer) {
+          clearTimeout(held.timer);
+        }
         this.pendingApprovals.delete(id);
       }
     });
@@ -227,7 +231,9 @@ class CommandInterceptor {
   approveAllPending(): Array<{ sessionId: string; data: string }> {
     const results: Array<{ sessionId: string; data: string }> = [];
     Array.from(this.pendingApprovals.entries()).forEach(([id, held]) => {
-      clearTimeout(held.timer);
+      if (held.timer) {
+        clearTimeout(held.timer);
+      }
       results.push({ sessionId: held.sessionId, data: held.heldData });
       this.pendingApprovals.delete(id);
     });
@@ -349,9 +355,15 @@ class CommandInterceptor {
       timestamp: new Date().toISOString(),
     };
 
-    const timer = setTimeout(() => {
-      void this.resolve(approval.id, false);
-    }, INTERCEPTOR_AUTO_DENY_MS);
+    const envTimeout = process.env.ORBIT_INTERCEPTOR_TIMEOUT_MS;
+    const timeoutMs = envTimeout !== undefined ? parseInt(envTimeout, 10) : INTERCEPTOR_AUTO_DENY_MS;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        void this.resolve(approval.id, false);
+      }, timeoutMs);
+    }
 
     this.pendingApprovals.set(approval.id, {
       ...approval,

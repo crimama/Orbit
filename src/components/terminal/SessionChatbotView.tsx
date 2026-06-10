@@ -94,9 +94,34 @@ export default function SessionChatbotView({
   const [streaming, setStreaming] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const viewportRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const pendingAssistantIdRef = useRef<string | null>(null);
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { pendingApprovals, approve, deny } = usePendingApprovals();
+
+  useEffect(() => {
+    const handleAiDebug = (e: Event) => {
+      const customEvent = e as CustomEvent<{
+        sessionId: string;
+        errorSummary: string;
+        errorRaw: string;
+      }>;
+      if (customEvent.detail.sessionId !== sessionId) return;
+
+      setInput(
+        `터미널에서 에러가 감지되었습니다:\n\`\`\`\n${customEvent.detail.errorRaw}\n\`\`\`\n이 에러의 해결 방법을 제안해 줘.`
+      );
+
+      setTimeout(() => {
+        textareaRef.current?.focus();
+      }, 50);
+    };
+
+    window.addEventListener("orbit-ai-debug", handleAiDebug);
+    return () => {
+      window.removeEventListener("orbit-ai-debug", handleAiDebug);
+    };
+  }, [sessionId]);
 
   const activeApproval = useMemo(() => {
     const found = pendingApprovals.find((item) => item.sessionId === sessionId);
@@ -346,6 +371,7 @@ export default function SessionChatbotView({
       >
         <div className="flex items-end gap-2">
           <textarea
+            ref={textareaRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleInputKeyDown}

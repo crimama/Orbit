@@ -128,6 +128,18 @@ function findAnsiSequenceEnd(data: string, startIndex: number): number {
   return Math.min(startIndex + 1, data.length - 1);
 }
 
+const lastNotifyTimeMap = new Map<string, number>();
+const MIN_NOTIFY_INTERVAL_MS = 1000; // Max 1 notification per second per session
+
+function rateLimitNotify(sessionId: string, emitCb: () => void) {
+  const now = Date.now();
+  const lastTime = lastNotifyTimeMap.get(sessionId) ?? 0;
+  if (now - lastTime >= MIN_NOTIFY_INTERVAL_MS) {
+    lastNotifyTimeMap.set(sessionId, now);
+    emitCb();
+  }
+}
+
 function extractOscEvents(
   sessionId: string,
   data: string,
@@ -150,7 +162,9 @@ function extractOscEvents(
       body: match[2] || "",
       timestamp: new Date().toISOString(),
     };
-    socket.emit("session-notify", notification);
+    rateLimitNotify(sessionId, () => {
+      socket.emit("session-notify", notification);
+    });
   }
   cleaned = cleaned.replace(oscNotifyRe, "");
 
@@ -167,29 +181,35 @@ function extractOscEvents(
 
   // Agent Teams pattern detection (non-destructive, no g flag needed)
   if (/\[Agent Teams?\]\s*(?:teammate|agent)\s+\S+\s+is idle/i.test(data)) {
-    socket.emit("session-notify", {
-      sessionId,
-      title: "Agent Idle",
-      body: "A teammate has finished and is waiting for work",
-      timestamp: new Date().toISOString(),
+    rateLimitNotify(sessionId, () => {
+      socket.emit("session-notify", {
+        sessionId,
+        title: "Agent Idle",
+        body: "A teammate has finished and is waiting for work",
+        timestamp: new Date().toISOString(),
+      });
     });
   }
   if (/\[Agent Teams?\]\s*(?:task|work)\s+completed/i.test(data)) {
-    socket.emit("session-notify", {
-      sessionId,
-      title: "Task Completed",
-      body: "An agent task has been completed",
-      timestamp: new Date().toISOString(),
+    rateLimitNotify(sessionId, () => {
+      socket.emit("session-notify", {
+        sessionId,
+        title: "Task Completed",
+        body: "An agent task has been completed",
+        timestamp: new Date().toISOString(),
+      });
     });
   }
   if (
     /\[Agent Teams?\]\s*(?:question|elicitation|waiting for input)/i.test(data)
   ) {
-    socket.emit("session-notify", {
-      sessionId,
-      title: "Agent Question",
-      body: "An agent is waiting for your input",
-      timestamp: new Date().toISOString(),
+    rateLimitNotify(sessionId, () => {
+      socket.emit("session-notify", {
+        sessionId,
+        title: "Agent Question",
+        body: "An agent is waiting for your input",
+        timestamp: new Date().toISOString(),
+      });
     });
   }
 
@@ -331,6 +351,7 @@ export function registerTerminalHandlers(
     if (attachedSessionId) {
       flushOutputLedger(attachedSessionId);
       clearInputLedgerBuffer(attachedSessionId);
+      lastNotifyTimeMap.delete(attachedSessionId);
     } else {
       clearOutputLedgerFlushTimer();
       outputLedgerBuffer = "";
@@ -392,7 +413,18 @@ export function registerTerminalHandlers(
     function startStreaming() {
       const scrollback = resolvedBackend.getScrollback(sessionId);
       if (scrollback) {
-        void compressIfNeeded(scrollback)
+        const lines = scrollback.split("\n");
+        const limit = 500;
+        const start = Math.max(0, lines.length - limit);
+        const initialPayload = lines.slice(start).join("\n");
+
+        socket.emit("scrollback-info", {
+          sessionId,
+          totalLines: lines.length,
+          hasMore: start > 0,
+        });
+
+        void compressIfNeeded(initialPayload)
           .then((result) => {
             if (result.compressed) {
               socket.emit("terminal-data-compressed", result.payload as Buffer);
@@ -402,7 +434,7 @@ export function registerTerminalHandlers(
           })
           .catch((err) => {
             console.error("[terminal] scrollback compression failed:", err);
-            socket.emit("terminal-data", scrollback);
+            socket.emit("terminal-data", initialPayload);
           });
       }
 
@@ -507,12 +539,71 @@ export function registerTerminalHandlers(
     }
   });
 
+  socket.on("terminal-broadcast-data", async ({ sessionIds, data }) => {
+    if (!sessionIds || !Array.isArray(sessionIds) || sessionIds.length === 0) return;
+
+    for (const sid of sessionIds) {
+      const backend = getPtyBackend(sid);
+      if (!backend) continue;
+
+      let forwarded: boolean;
+      try {
+        forwarded = await commandInterceptor.intercept(
+          sid,
+          data,
+          (approval) =>
+            io.to(`session:${sid}`).emit("interceptor-pending", approval),
+          (warning) => io.to(`session:${sid}`).emit("interceptor-warn", warning),
+        );
+      } catch (err) {
+        console.error(
+          `[terminal-broadcast-data] interceptor error for session ${sid}, forwarding anyway:`,
+          err,
+        );
+        forwarded = true;
+      }
+
+      if (forwarded) {
+        backend.write(sid, data);
+        sessionManager.bufferActivity(sid);
+        queueInputLedgerData(sid, data);
+      } else {
+        clearInputLedgerBuffer(sid);
+      }
+    }
+  });
+
   socket.on("terminal-resize", ({ cols, rows }) => {
     const sid = socket.data.attachedSessionId;
     if (sid) {
       const backend = getPtyBackend(sid);
       if (backend) backend.resize(sid, cols, rows);
     }
+  });
+
+  socket.on("request-scrollback", (data, callback) => {
+    const { sessionId, offset } = data;
+    const reqLimit = data.limit ?? 500;
+    const backend = getPtyBackend(sessionId);
+    if (!backend) {
+      callback({ ok: false, error: "Backend not found", chunk: "", hasMore: false });
+      return;
+    }
+    const scrollback = backend.getScrollback(sessionId);
+    const lines = scrollback ? scrollback.split("\n") : [];
+    
+    const end = lines.length - offset;
+    if (end <= 0) {
+      callback({ ok: true, chunk: "", hasMore: false });
+      return;
+    }
+    const start = Math.max(0, end - reqLimit);
+    const chunk = lines.slice(start, end).join("\n");
+    callback({
+      ok: true,
+      chunk,
+      hasMore: start > 0,
+    });
   });
 
   socket.on("session-detach", () => {
