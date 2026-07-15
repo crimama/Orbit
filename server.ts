@@ -3,6 +3,7 @@ import next from "next";
 import { Server as SocketServer } from "socket.io";
 import { registerSocketHandlers } from "@/server/socket/handler";
 import { sessionManager } from "@/server/session/sessionManager";
+import { agentRunLedger } from "@/server/agentRuns/agentRunLedger";
 import { sshManager } from "@/server/ssh/sshManager";
 import { getConfiguredAccessTokenSync } from "@/server/auth/accessTokenStore";
 import { safeTokenCompare } from "@/lib/auth";
@@ -235,6 +236,7 @@ async function main() {
   const handle = app.getRequestHandler();
 
   await app.prepare();
+  await agentRunLedger.backfillGlobalEvents();
   await sessionManager.reconcileOnStartup();
 
   const httpServer = createServer((req, res) => {

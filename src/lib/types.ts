@@ -657,6 +657,17 @@ export type FileLockEvent =
 
 export type AgentRunStatus = "running" | "completed" | "failed" | "cancelled";
 
+export type ExecutionContextKind = "local" | "ssh" | "docker" | "git-worktree";
+
+export interface ExecutionContextSnapshot {
+  kind: ExecutionContextKind;
+  path: string;
+  sshConfigId: string | null;
+  dockerContainer: string | null;
+  worktreePath?: string | null;
+  branch?: string | null;
+}
+
 export type AgentRunEventType =
   | "run-created"
   | "run-updated"
@@ -670,10 +681,13 @@ export interface AgentRunInfo {
   id: string;
   projectId: string;
   sessionId: string | null;
+  taskId: string | null;
   runRef: string;
   agentType: string;
   title: string | null;
   status: AgentRunStatus;
+  attempt: number;
+  contextSnapshot: ExecutionContextSnapshot;
   metadata: Record<string, unknown>;
   startedAt: string;
   endedAt: string | null;
@@ -687,6 +701,8 @@ export interface AgentRunEventInfo {
   runId: string;
   seq: number;
   cursor: string;
+  globalSeq: number;
+  globalCursor: string;
   type: AgentRunEventType;
   source: string | null;
   payload: unknown;
@@ -696,9 +712,11 @@ export interface AgentRunEventInfo {
 export interface CreateAgentRunRequest {
   projectId: string;
   sessionId?: string | null;
+  taskId?: string | null;
   runRef?: string;
   agentType: string;
   title?: string | null;
+  contextSnapshot?: ExecutionContextSnapshot;
   metadata?: Record<string, unknown>;
 }
 
@@ -711,6 +729,7 @@ export interface UpdateAgentRunRequest {
 export interface ListAgentRunsOptions {
   projectId?: string;
   sessionId?: string;
+  taskId?: string;
   status?: AgentRunStatus;
   limit?: number;
 }
@@ -719,4 +738,53 @@ export interface ListAgentRunEventsOptions {
   after?: string;
   limit?: number;
   type?: AgentRunEventType;
+}
+
+export interface ListGlobalAgentRunEventsOptions extends ListAgentRunEventsOptions {
+  projectId?: string;
+  sessionId?: string;
+}
+
+// --- Operator Attention Inbox ---
+
+export type AttentionSeverity = "info" | "warning" | "error";
+export type AttentionStatus = "open" | "acknowledged" | "resolved";
+
+export interface AttentionItemInfo {
+  id: string;
+  projectId: string;
+  sessionId: string | null;
+  runId: string | null;
+  sourceType: string;
+  sourceId: string;
+  kind: string;
+  severity: AttentionSeverity;
+  status: AttentionStatus;
+  title: string;
+  body: string | null;
+  metadata: Record<string, unknown>;
+  resolvedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RaiseAttentionRequest {
+  projectId: string;
+  sessionId?: string | null;
+  runId?: string | null;
+  sourceType: string;
+  sourceId: string;
+  kind: string;
+  severity?: AttentionSeverity;
+  title: string;
+  body?: string | null;
+  metadata?: Record<string, unknown>;
+}
+
+export interface ListAttentionOptions {
+  projectId?: string;
+  sessionId?: string;
+  runId?: string;
+  status?: AttentionStatus;
+  limit?: number;
 }

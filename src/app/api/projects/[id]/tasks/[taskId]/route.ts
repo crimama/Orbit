@@ -2,6 +2,14 @@ import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { updateTask, deleteTask } from "@/server/coordination/taskManager";
+import type { AgentTaskStatus } from "@/lib/types";
+
+const TASK_STATUSES = new Set<AgentTaskStatus>([
+  "pending",
+  "in_progress",
+  "done",
+  "blocked",
+]);
 
 export async function PATCH(
   request: Request,
@@ -16,10 +24,17 @@ export async function PATCH(
   }
 
   const body = (await request.json()) as Partial<{
-    status: string;
+    status: AgentTaskStatus;
     assignee: string;
     result: string;
   }>;
+
+  if (body.status !== undefined && !TASK_STATUSES.has(body.status)) {
+    return NextResponse.json(
+      { error: "Invalid task status" },
+      { status: 400 },
+    );
+  }
 
   if (
     body.status === undefined &&

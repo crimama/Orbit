@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
-import type { AgentTaskInfo } from "@/lib/types";
+import type { AgentTaskInfo, AgentTaskStatus } from "@/lib/types";
+import { assertTaskStatusTransition } from "@/server/coordination/taskLifecycle";
 
 function toInfo(row: {
   id: string;
@@ -55,9 +56,23 @@ export async function createTask(data: {
 
 export async function updateTask(
   id: string,
-  data: Partial<{ status: string; assignee: string; result: string }>,
+  data: Partial<{
+    status: AgentTaskStatus;
+    assignee: string;
+    result: string;
+  }>,
 ): Promise<AgentTaskInfo> {
-  const task = await prisma.agentTask.update({ where: { id }, data });
+  const task = await prisma.$transaction(async (tx) => {
+    const existing = await tx.agentTask.findUnique({ where: { id } });
+    if (!existing) throw new Error(`Task not found: ${id}`);
+    if (data.status) {
+      assertTaskStatusTransition(
+        existing.status as AgentTaskStatus,
+        data.status,
+      );
+    }
+    return tx.agentTask.update({ where: { id }, data });
+  });
   return toInfo(task);
 }
 

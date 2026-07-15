@@ -5,6 +5,7 @@ import {
 } from "@/server/pty/interceptorRules";
 import { INTERCEPTOR_AUTO_DENY_MS } from "@/lib/constants";
 import { auditLogger } from "@/server/audit/auditLogger";
+import { attentionManager } from "@/server/attention/attentionManager";
 import type {
   PendingApproval,
   InterceptorWarning,
@@ -149,7 +150,13 @@ class CommandInterceptor {
         return true; // Safe command — pass immediately
       }
       // Not in allowlist → create auto-block pending approval
-      return this.createBlock(sessionId, data, command, ALLOWLIST_DENY_RULE, onPending);
+      return this.createBlock(
+        sessionId,
+        data,
+        command,
+        ALLOWLIST_DENY_RULE,
+        onPending,
+      );
     }
 
     // --- Mode: hybrid (default) — allow → block/warn → pass ---
@@ -188,6 +195,11 @@ class CommandInterceptor {
       sessionId: held.sessionId,
       detail: { approvalId, command: held.command, rule: held.matchedRule },
     });
+    await attentionManager
+      .resolveSource("approval", approvalId, "approval-required")
+      .catch((error) => {
+        console.error("[Attention] Failed to resolve approval:", error);
+      });
 
     if (approved) {
       return { sessionId: held.sessionId, data: held.heldData };
@@ -217,6 +229,11 @@ class CommandInterceptor {
       if (held.sessionId === sessionId) {
         clearTimeout(held.timer);
         this.pendingApprovals.delete(id);
+        void attentionManager
+          .resolveSource("approval", id, "approval-required")
+          .catch((error) => {
+            console.error("[Attention] Failed to resolve approval:", error);
+          });
       }
     });
   }
@@ -230,6 +247,11 @@ class CommandInterceptor {
       clearTimeout(held.timer);
       results.push({ sessionId: held.sessionId, data: held.heldData });
       this.pendingApprovals.delete(id);
+      void attentionManager
+        .resolveSource("approval", id, "approval-required")
+        .catch((error) => {
+          console.error("[Attention] Failed to resolve approval:", error);
+        });
     });
     return results;
   }
@@ -295,7 +317,7 @@ class CommandInterceptor {
   }
 
   /** Run block/warn rules against a command */
-  private checkBlockWarn(
+  private async checkBlockWarn(
     sessionId: string,
     data: string,
     testInput: string,
@@ -303,7 +325,7 @@ class CommandInterceptor {
     rules: InterceptorRuleInfo[],
     onPending: PendingCallback,
     onWarn: WarnCallback,
-  ): boolean {
+  ): Promise<boolean> {
     for (const rule of rules) {
       let matches = false;
       try {
@@ -315,8 +337,7 @@ class CommandInterceptor {
       if (!matches) continue;
 
       if (rule.severity === "block") {
-        this.createBlock(sessionId, data, command, rule, onPending);
-        return false;
+        return this.createBlock(sessionId, data, command, rule, onPending);
       }
 
       if (rule.severity === "warn") {
@@ -334,13 +355,13 @@ class CommandInterceptor {
   }
 
   /** Create a block pending approval and return false */
-  private createBlock(
+  private async createBlock(
     sessionId: string,
     data: string,
     command: string,
     rule: InterceptorRuleInfo,
     onPending: PendingCallback,
-  ): false {
+  ): Promise<false> {
     const approval: PendingApproval = {
       id: randomUUID(),
       sessionId,
@@ -349,10 +370,13 @@ class CommandInterceptor {
       timestamp: new Date().toISOString(),
     };
 
+    await attentionManager.raiseForApproval(approval).catch((error) => {
+      console.error("[Attention] Failed to record pending approval:", error);
+    });
+
     const timer = setTimeout(() => {
       void this.resolve(approval.id, false);
     }, INTERCEPTOR_AUTO_DENY_MS);
-
     this.pendingApprovals.set(approval.id, {
       ...approval,
       heldData: data,

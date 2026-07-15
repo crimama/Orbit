@@ -4,20 +4,32 @@ import type {
   AgentRunEventInfo,
   AgentRunEventType,
   AgentRunInfo,
+  AgentRunStatus,
   CreateAgentRunRequest,
+  ExecutionContextSnapshot,
   ListAgentRunEventsOptions,
+  ListGlobalAgentRunEventsOptions,
   ListAgentRunsOptions,
   UpdateAgentRunRequest,
 } from "@/lib/types";
+import {
+  assertRunStatusTransition,
+  isTerminalRunStatus,
+} from "@/server/agentRuns/runLifecycle";
 
 const DEFAULT_EVENT_LIMIT = 100;
 const MAX_EVENT_LIMIT = 500;
 const DEFAULT_RUN_LIMIT = 50;
 const MAX_RUN_LIMIT = 200;
-const ACTIVE_STATUSES = new Set(["running"]);
-const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
+const RUN_STATUSES = new Set<AgentRunStatus>([
+  "running",
+  "completed",
+  "failed",
+  "cancelled",
+]);
 const APPEND_EVENT_MAX_ATTEMPTS = 5;
 const SQLITE_BUSY_RETRY_MS = 10;
+const GLOBAL_EVENT_SEQUENCE_ID = "agent-run-events";
 
 function isKnownPrismaError(
   err: unknown,
@@ -66,6 +78,49 @@ function stringifyMetadata(value: unknown): string {
   return JSON.stringify(parseJsonObject(value));
 }
 
+function parseContextSnapshot(value: unknown): ExecutionContextSnapshot {
+  const parsed = parseJsonObject(value);
+  return {
+    kind:
+      parsed.kind === "ssh" ||
+      parsed.kind === "docker" ||
+      parsed.kind === "git-worktree"
+        ? parsed.kind
+        : "local",
+    path: typeof parsed.path === "string" ? parsed.path : "",
+    sshConfigId:
+      typeof parsed.sshConfigId === "string" ? parsed.sshConfigId : null,
+    dockerContainer:
+      typeof parsed.dockerContainer === "string"
+        ? parsed.dockerContainer
+        : null,
+    ...(typeof parsed.worktreePath === "string"
+      ? { worktreePath: parsed.worktreePath }
+      : {}),
+    ...(typeof parsed.branch === "string" ? { branch: parsed.branch } : {}),
+  };
+}
+
+function defaultContextSnapshot(project: {
+  type: string;
+  path: string;
+  sshConfigId: string | null;
+  dockerContainer: string | null;
+}): ExecutionContextSnapshot {
+  const kind =
+    project.type === "SSH"
+      ? "ssh"
+      : project.type === "DOCKER"
+        ? "docker"
+        : "local";
+  return {
+    kind,
+    path: project.path,
+    sshConfigId: project.sshConfigId,
+    dockerContainer: project.dockerContainer,
+  };
+}
+
 function clampLimit(value: number | undefined, fallback: number, max: number) {
   if (!Number.isFinite(value ?? NaN)) return fallback;
   return Math.min(Math.max(Math.trunc(value!), 1), max);
@@ -75,10 +130,13 @@ function toRunInfo(row: {
   id: string;
   projectId: string;
   sessionId: string | null;
+  taskId: string | null;
   runRef: string;
   agentType: string;
   title: string | null;
   status: string;
+  attempt: number;
+  contextSnapshot: string;
   metadata: string;
   startedAt: Date;
   endedAt: Date | null;
@@ -90,10 +148,13 @@ function toRunInfo(row: {
     id: row.id,
     projectId: row.projectId,
     sessionId: row.sessionId,
+    taskId: row.taskId,
     runRef: row.runRef,
     agentType: row.agentType,
     title: row.title,
     status: row.status as AgentRunInfo["status"],
+    attempt: row.attempt,
+    contextSnapshot: parseContextSnapshot(row.contextSnapshot),
     metadata: parseJsonObject(row.metadata),
     startedAt: row.startedAt.toISOString(),
     endedAt: row.endedAt?.toISOString() ?? null,
@@ -107,6 +168,7 @@ function toEventInfo(row: {
   id: string;
   runId: string;
   seq: number;
+  globalSeq: number | null;
   cursor: string;
   type: string;
   source: string | null;
@@ -118,6 +180,8 @@ function toEventInfo(row: {
     runId: row.runId,
     seq: row.seq,
     cursor: row.cursor,
+    globalSeq: row.globalSeq ?? 0,
+    globalCursor: `global:${row.globalSeq ?? 0}`,
     type: row.type as AgentRunEventType,
     source: row.source,
     payload: parseJsonObject(row.payload),
@@ -138,7 +202,13 @@ class AgentRunLedger {
   async createRun(req: CreateAgentRunRequest): Promise<AgentRunInfo> {
     const project = await prisma.project.findUnique({
       where: { id: req.projectId },
-      select: { id: true },
+      select: {
+        id: true,
+        type: true,
+        path: true,
+        sshConfigId: true,
+        dockerContainer: true,
+      },
     });
     if (!project) throw new Error(`Project not found: ${req.projectId}`);
 
@@ -153,16 +223,49 @@ class AgentRunLedger {
       }
     }
 
-    const row = await prisma.agentRun.create({
-      data: {
-        projectId: req.projectId,
-        sessionId: req.sessionId ?? null,
-        runRef: req.runRef?.trim() || crypto.randomUUID(),
-        agentType: req.agentType.trim(),
-        title: req.title?.trim() || null,
-        metadata: stringifyMetadata(req.metadata),
-      },
-      include: { _count: { select: { events: true } } },
+    const row = await prisma.$transaction(async (tx) => {
+      if (req.taskId) {
+        const task = await tx.agentTask.findUnique({
+          where: { id: req.taskId },
+          select: { id: true, projectId: true, status: true },
+        });
+        if (!task) throw new Error(`Task not found: ${req.taskId}`);
+        if (task.projectId !== req.projectId) {
+          throw new Error("Task does not belong to project");
+        }
+        if (task.status === "done") {
+          throw new Error("Completed tasks cannot start a new run");
+        }
+        if (task.status !== "in_progress") {
+          await tx.agentTask.update({
+            where: { id: task.id },
+            data: { status: "in_progress" },
+          });
+        }
+      }
+      const latestAttempt = req.taskId
+        ? await tx.agentRun.aggregate({
+            where: { taskId: req.taskId },
+            _max: { attempt: true },
+          })
+        : null;
+      const attempt = (latestAttempt?._max.attempt ?? 0) + 1;
+      return tx.agentRun.create({
+        data: {
+          projectId: req.projectId,
+          sessionId: req.sessionId ?? null,
+          taskId: req.taskId ?? null,
+          runRef: req.runRef?.trim() || crypto.randomUUID(),
+          agentType: req.agentType.trim(),
+          title: req.title?.trim() || null,
+          attempt,
+          contextSnapshot: JSON.stringify(
+            req.contextSnapshot ?? defaultContextSnapshot(project),
+          ),
+          metadata: stringifyMetadata(req.metadata),
+        },
+        include: { _count: { select: { events: true } } },
+      });
     });
     return toRunInfo(row);
   }
@@ -212,6 +315,7 @@ class AgentRunLedger {
       where: {
         ...(options.projectId ? { projectId: options.projectId } : {}),
         ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+        ...(options.taskId ? { taskId: options.taskId } : {}),
         ...(options.status ? { status: options.status } : {}),
       },
       orderBy: { updatedAt: "desc" },
@@ -233,31 +337,79 @@ class AgentRunLedger {
     id: string,
     req: UpdateAgentRunRequest,
   ): Promise<AgentRunInfo> {
-    if (
-      req.status &&
-      !ACTIVE_STATUSES.has(req.status) &&
-      !TERMINAL_STATUSES.has(req.status)
-    ) {
+    if (req.status && !RUN_STATUSES.has(req.status)) {
       throw new Error("Invalid run status");
     }
 
-    const row = await prisma.agentRun.update({
-      where: { id },
-      data: {
-        ...(req.title !== undefined
-          ? { title: req.title?.trim() || null }
-          : {}),
-        ...(req.metadata !== undefined
-          ? { metadata: stringifyMetadata(req.metadata) }
-          : {}),
-        ...(req.status
-          ? {
-              status: req.status,
-              endedAt: TERMINAL_STATUSES.has(req.status) ? new Date() : null,
-            }
-          : {}),
-      },
-      include: { _count: { select: { events: true } } },
+    const row = await prisma.$transaction(async (tx) => {
+      const existing = await tx.agentRun.findUnique({ where: { id } });
+      if (!existing) throw new Error(`Run not found: ${id}`);
+      if (req.status) {
+        assertRunStatusTransition(
+          existing.status as AgentRunStatus,
+          req.status,
+        );
+      }
+      const updated = await tx.agentRun.update({
+        where: { id },
+        data: {
+          ...(req.title !== undefined
+            ? { title: req.title?.trim() || null }
+            : {}),
+          ...(req.metadata !== undefined
+            ? { metadata: stringifyMetadata(req.metadata) }
+            : {}),
+          ...(req.status
+            ? {
+                status: req.status,
+                endedAt: isTerminalRunStatus(req.status)
+                  ? (existing.endedAt ?? new Date())
+                  : null,
+              }
+            : {}),
+        },
+        include: { _count: { select: { events: true } } },
+      });
+      if (req.status === "completed" && existing.taskId) {
+        await tx.agentTask.update({
+          where: { id: existing.taskId },
+          data: { status: "done" },
+        });
+      }
+      if (req.status === "failed") {
+        const sourceType = "agent-run";
+        const kind = "run-failed";
+        await tx.attentionItem.upsert({
+          where: {
+            sourceType_sourceId_kind: {
+              sourceType,
+              sourceId: existing.id,
+              kind,
+            },
+          },
+          create: {
+            projectId: existing.projectId,
+            sessionId: existing.sessionId,
+            runId: existing.id,
+            sourceType,
+            sourceId: existing.id,
+            kind,
+            severity: "error",
+            title: updated.title ?? `${updated.agentType} run failed`,
+            body: "The agent process exited without completing successfully.",
+            metadata: updated.metadata,
+          },
+          update: {
+            severity: "error",
+            status: "open",
+            title: updated.title ?? `${updated.agentType} run failed`,
+            body: "The agent process exited without completing successfully.",
+            metadata: updated.metadata,
+            resolvedAt: null,
+          },
+        });
+      }
+      return updated;
     });
     return toRunInfo(row);
   }
@@ -316,10 +468,17 @@ class AgentRunLedger {
             select: { seq: true },
           });
           const seq = (latest?.seq ?? 0) + 1;
+          const globalSequence = await tx.eventSequence.upsert({
+            where: { id: GLOBAL_EVENT_SEQUENCE_ID },
+            create: { id: GLOBAL_EVENT_SEQUENCE_ID, value: 1 },
+            update: { value: { increment: 1 } },
+            select: { value: true },
+          });
           const event = await tx.agentRunEvent.create({
             data: {
               runId,
               seq,
+              globalSeq: globalSequence.value,
               cursor: `${runId}:${seq}`,
               type,
               source: source ?? null,
@@ -359,6 +518,69 @@ class AgentRunLedger {
       take: clampLimit(options.limit, DEFAULT_EVENT_LIMIT, MAX_EVENT_LIMIT),
     });
     return rows.map(toEventInfo);
+  }
+
+  async listGlobalEvents(
+    options: ListGlobalAgentRunEventsOptions = {},
+  ): Promise<AgentRunEventInfo[]> {
+    await this.backfillGlobalEvents();
+    const afterSeq = seqFromCursor(options.after);
+    const rows = await prisma.agentRunEvent.findMany({
+      where: {
+        globalSeq: {
+          not: null,
+          ...(afterSeq !== undefined ? { gt: afterSeq } : {}),
+        },
+        ...(options.projectId || options.sessionId
+          ? {
+              run: {
+                ...(options.projectId ? { projectId: options.projectId } : {}),
+                ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+              },
+            }
+          : {}),
+        ...(options.type ? { type: options.type } : {}),
+      },
+      orderBy: { globalSeq: "asc" },
+      take: clampLimit(options.limit, DEFAULT_EVENT_LIMIT, MAX_EVENT_LIMIT),
+    });
+    return rows.map(toEventInfo);
+  }
+
+  async backfillGlobalEvents(): Promise<number> {
+    return prisma.$transaction(async (tx) => {
+      const legacyEvents = await tx.agentRunEvent.findMany({
+        where: { globalSeq: null },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        select: { id: true },
+      });
+      if (legacyEvents.length === 0) return 0;
+
+      const [sequence, maximum] = await Promise.all([
+        tx.eventSequence.findUnique({
+          where: { id: GLOBAL_EVENT_SEQUENCE_ID },
+          select: { value: true },
+        }),
+        tx.agentRunEvent.aggregate({ _max: { globalSeq: true } }),
+      ]);
+      let nextSequence = Math.max(
+        sequence?.value ?? 0,
+        maximum._max.globalSeq ?? 0,
+      );
+      for (const event of legacyEvents) {
+        nextSequence += 1;
+        await tx.agentRunEvent.update({
+          where: { id: event.id },
+          data: { globalSeq: nextSequence },
+        });
+      }
+      await tx.eventSequence.upsert({
+        where: { id: GLOBAL_EVENT_SEQUENCE_ID },
+        create: { id: GLOBAL_EVENT_SEQUENCE_ID, value: nextSequence },
+        update: { value: nextSequence },
+      });
+      return legacyEvents.length;
+    });
   }
 }
 

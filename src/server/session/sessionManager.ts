@@ -2,116 +2,21 @@ import { readdir, realpath, stat } from "fs/promises";
 import { homedir } from "os";
 import { basename, join } from "path";
 import { prisma } from "@/lib/prisma";
-import { shellQuote } from "@/lib/shellQuote";
-import { ptyManager } from "@/server/pty/ptyManager";
-import { remotePtyManager } from "@/server/ssh/remotePty";
-import { sshManager } from "@/server/ssh/sshManager";
 import { scanRemoteSessions } from "@/server/ssh/remoteScanner";
 import { toClaudeProjectKey } from "@/server/session/claudeHistory";
 import { GC_IDLE_MS, GC_INTERVAL_MS } from "@/lib/constants";
 import { sessionMetricsManager } from "@/server/observability/sessionMetrics";
 import { auditLogger } from "@/server/audit/auditLogger";
 import { agentRunLedger } from "@/server/agentRuns/agentRunLedger";
+import {
+  AGENT_TYPES,
+  buildDockerExecArgs,
+  buildRemoteDockerCommand,
+  getAgentProvider,
+} from "@/server/agents/agentProvider";
+import { sessionRuntimeRegistry } from "@/server/runtime/sessionRuntimeRegistry";
 import type { SessionInfo, CreateSessionRequest } from "@/lib/types";
 import type { OrbitServer } from "@/server/socket/types";
-
-const AGENT_TYPES = {
-  CLAUDE: "claude-code",
-  TERMINAL: "terminal",
-  CODEX: "codex",
-  OPENCODE: "opencode",
-} as const;
-
-const READY_MARKER_CMD = "printf '\\033]777;orbit-ready\\007'";
-const LOGIN_SHELL = process.env.SHELL?.trim() || "/bin/zsh";
-
-function loginShellScript(script: string): { command: string; args: string[] } {
-  return {
-    command: LOGIN_SHELL,
-    args: ["-lic", script],
-  };
-}
-
-function fallbackInteractiveShell(): string {
-  return 'exec "${SHELL:-/bin/zsh}" -l';
-}
-
-function runAgentOrFallback(
-  displayName: string,
-  commandCandidates: string[],
-  args: string[],
-): string {
-  const quotedArgs =
-    args.length > 0 ? ` ${args.map(shellQuote).join(" ")}` : "";
-  const checks = commandCandidates
-    .map((command) => {
-      const qCommand = shellQuote(command);
-      return (
-        `if command -v ${qCommand} >/dev/null 2>&1; then ` +
-        `${command}${quotedArgs}; status=$?; ` +
-        `echo "[Agent Orbit] ${displayName} exited with status ${"$"}status."; ` +
-        `${fallbackInteractiveShell()}; fi`
-      );
-    })
-    .join("; ");
-
-  return (
-    `${READY_MARKER_CMD}; ${checks}; ` +
-    `echo "[Agent Orbit] ${displayName} was not found in login shell PATH."; ` +
-    `echo "[Agent Orbit] Install ${displayName} or add it to your shell profile PATH."; ` +
-    fallbackInteractiveShell()
-  );
-}
-
-function localAgentCommand(
-  agentType: string,
-  args: string[] = [],
-): { command: string; args: string[] } {
-  if (agentType === AGENT_TYPES.CODEX) {
-    return loginShellScript(runAgentOrFallback("codex", ["codex"], args));
-  }
-
-  if (agentType === AGENT_TYPES.OPENCODE) {
-    return loginShellScript(runAgentOrFallback("opencode", ["opencode"], args));
-  }
-
-  return loginShellScript(
-    runAgentOrFallback("claude/claude-code", ["claude", "claude-code"], args),
-  );
-}
-
-function dockerInnerCommand(
-  workdir: string,
-  agentType: string,
-  resumeSessionRef?: string,
-): string {
-  const qPath = shellQuote(workdir);
-  if (agentType === AGENT_TYPES.TERMINAL) {
-    return `cd ${qPath} 2>/dev/null || cd /; ${READY_MARKER_CMD}; exec /bin/bash -il`;
-  }
-  if (agentType === AGENT_TYPES.CODEX) {
-    return `cd ${qPath} 2>/dev/null || cd /; ${READY_MARKER_CMD}; if command -v codex >/dev/null 2>&1; then exec codex; else echo "[Agent Orbit] codex not found in container PATH."; exec /bin/bash -il; fi`;
-  }
-  if (agentType === AGENT_TYPES.OPENCODE) {
-    return `cd ${qPath} 2>/dev/null || cd /; ${READY_MARKER_CMD}; if command -v opencode >/dev/null 2>&1; then exec opencode; else echo "[Agent Orbit] opencode not found in container PATH."; exec /bin/bash -il; fi`;
-  }
-  const resumeArgs = resumeSessionRef?.trim()
-    ? ` --resume ${shellQuote(resumeSessionRef.trim())}`
-    : "";
-  const claudeCmd =
-    `if command -v claude >/dev/null 2>&1; then exec claude${resumeArgs}; ` +
-    `elif command -v claude-code >/dev/null 2>&1; then exec claude-code${resumeArgs}; ` +
-    `else echo "[Agent Orbit] claude/claude-code not found in container PATH."; exec /bin/sh; fi`;
-  return `cd ${qPath} 2>/dev/null || cd /; ${READY_MARKER_CMD}; ${claudeCmd}`;
-}
-
-function remoteTerminalCdCommand(path: string): string {
-  const trimmed = path.trim();
-  if (!trimmed || trimmed === "~" || trimmed === "$HOME") {
-    return "cd ~";
-  }
-  return `cd ${shellQuote(trimmed)} 2>/dev/null || cd ~`;
-}
 
 function toSessionInfo(row: {
   id: string;
@@ -267,8 +172,7 @@ class SessionManager {
     if (this.registeredExitSessions.has(sessionId)) return;
     this.registeredExitSessions.add(sessionId);
 
-    const manager = backend === "remote" ? remotePtyManager : ptyManager;
-    manager.onExit(sessionId, async () => {
+    sessionRuntimeRegistry.getBackend(backend).onExit(sessionId, async () => {
       this.registeredExitSessions.delete(sessionId);
       try {
         const row = await prisma.agentSession.update({
@@ -296,12 +200,7 @@ class SessionManager {
       dangerouslySkipPermissions?: boolean;
     },
   ): Promise<void> {
-    const status = sshManager.getStatus(sshConfigId);
-    if (status.state !== "connected") {
-      await sshManager.connect(sshConfigId);
-    }
-
-    await remotePtyManager.create(sessionId, {
+    await sessionRuntimeRegistry.createRemote(sessionId, {
       ...(options?.cols !== undefined && { cols: options.cols }),
       ...(options?.rows !== undefined && { rows: options.rows }),
       sshConfigId,
@@ -567,11 +466,7 @@ class SessionManager {
       this.bootstrapTimers.delete(sessionId);
     }
     sessionMetricsManager.clear(sessionId);
-    if (remotePtyManager.has(sessionId)) {
-      remotePtyManager.destroy(sessionId);
-    } else {
-      ptyManager.destroy(sessionId);
-    }
+    sessionRuntimeRegistry.destroy(sessionId);
     try {
       await prisma.agentSession.update({
         where: { id: sessionId },
@@ -611,17 +506,9 @@ class SessionManager {
       throw new Error("Session is not active");
     }
 
-    if (remotePtyManager.has(sessionId)) {
-      remotePtyManager.write(sessionId, input);
-      return;
+    if (!sessionRuntimeRegistry.write(sessionId, input)) {
+      throw new Error("Session backend is unavailable");
     }
-
-    if (ptyManager.has(sessionId)) {
-      ptyManager.write(sessionId, input);
-      return;
-    }
-
-    throw new Error("Session backend is unavailable");
   }
 
   async getSession(id: string): Promise<SessionInfo | null> {
@@ -643,8 +530,7 @@ class SessionManager {
   }
 
   async ensureSessionRunning(sessionId: string): Promise<boolean> {
-    if (ptyManager.has(sessionId) || remotePtyManager.has(sessionId))
-      return true;
+    if (sessionRuntimeRegistry.has(sessionId)) return true;
 
     const existing = this.ensureRunningPromises.get(sessionId);
     if (existing) return existing;
@@ -722,7 +608,7 @@ class SessionManager {
           createOpts.resumeSessionRef ||
           !this.hasValidClaudeRef(row.sessionRef, sessionId)
         ) {
-          ptyManager.create(
+          sessionRuntimeRegistry.createLocal(
             sessionId,
             this.getPtyOptionsForCreate(
               {
@@ -753,7 +639,7 @@ class SessionManager {
                 ? row.sessionRef
                 : undefined;
 
-          ptyManager.create(
+          sessionRuntimeRegistry.createLocal(
             sessionId,
             this.getPtyOptionsForRecover(row.agentType, resumeSessionRef, {
               type: row.project.type,
@@ -829,49 +715,26 @@ class SessionManager {
         rows: req.rows,
         cwd: process.env.HOME ?? "/",
         command: "docker",
-        args: this.getDockerExecArgs(
+        args: buildDockerExecArgs(
           project.dockerContainer!,
           project.path,
           req.agentType,
-          resumeRef,
+          { resumeSessionRef: resumeRef },
         ),
       };
     }
 
-    if (req.agentType === AGENT_TYPES.TERMINAL) {
+    const command = getAgentProvider(req.agentType).buildLocalCommand({
+      resumeSessionRef: req.resumeSessionRef,
+      dangerouslySkipPermissions: req.dangerouslySkipPermissions,
+    });
+    if (!command) {
       return {
         cols: req.cols,
         rows: req.rows,
         cwd: project.path,
       };
     }
-
-    if (req.agentType === AGENT_TYPES.CODEX) {
-      const command = localAgentCommand(req.agentType);
-      return {
-        cols: req.cols,
-        rows: req.rows,
-        cwd: project.path,
-        ...command,
-      };
-    }
-
-    if (req.agentType === AGENT_TYPES.OPENCODE) {
-      const command = localAgentCommand(req.agentType);
-      return {
-        cols: req.cols,
-        rows: req.rows,
-        cwd: project.path,
-        ...command,
-      };
-    }
-
-    const resumeRef = req.resumeSessionRef?.trim();
-    const args: string[] = resumeRef ? ["--resume", resumeRef] : [];
-    if (req.dangerouslySkipPermissions) {
-      args.push("--dangerously-skip-permissions");
-    }
-    const command = localAgentCommand(req.agentType, args);
     return {
       cols: req.cols,
       rows: req.rows,
@@ -889,61 +752,26 @@ class SessionManager {
       return {
         cwd: process.env.HOME ?? "/",
         command: "docker",
-        args: this.getDockerExecArgs(
+        args: buildDockerExecArgs(
           project.dockerContainer!,
           project.path,
           agentType,
-          resumeSessionRef,
+          { resumeSessionRef },
         ),
       };
     }
 
-    if (agentType === AGENT_TYPES.TERMINAL) {
+    // Permission bypass is deliberately not persisted across recovery.
+    const command = getAgentProvider(agentType).buildLocalCommand({
+      resumeSessionRef,
+    });
+    if (!command) {
       return { cwd: project.path };
     }
-
-    if (agentType === AGENT_TYPES.CODEX) {
-      const command = localAgentCommand(agentType);
-      return {
-        cwd: project.path,
-        ...command,
-      };
-    }
-
-    if (agentType === AGENT_TYPES.OPENCODE) {
-      const command = localAgentCommand(agentType);
-      return {
-        cwd: project.path,
-        ...command,
-      };
-    }
-
-    const args: string[] = resumeSessionRef
-      ? ["--resume", resumeSessionRef]
-      : [];
-    // Note: dangerouslySkipPermissions is not persisted per-session,
-    // so recovered sessions start in normal permission mode.
-    const command = localAgentCommand(agentType, args);
     return {
       cwd: project.path,
       ...command,
     };
-  }
-
-  private getDockerExecArgs(
-    container: string,
-    workdir: string,
-    agentType: string,
-    resumeSessionRef?: string,
-  ): string[] {
-    return [
-      "exec",
-      "-it",
-      container,
-      "/bin/bash",
-      "-ilc",
-      dockerInnerCommand(workdir, agentType, resumeSessionRef),
-    ];
   }
 
   private bootstrapRemoteAgent(
@@ -957,23 +785,20 @@ class SessionManager {
     const pathPart = remoteProject.path.trim() || "$HOME";
     const isContainer = !!remoteProject.dockerContainer?.trim();
     const command = isContainer
-      ? this.getRemoteDockerBootstrapCommand(
+      ? buildRemoteDockerCommand(
           remoteProject.dockerContainer!,
           pathPart,
           req.agentType,
-          req.resumeSessionRef,
+          { resumeSessionRef: req.resumeSessionRef },
         )
-      : this.getRemoteHostBootstrapCommand(
-          pathPart,
-          req.agentType,
-          req.resumeSessionRef,
-          req.dangerouslySkipPermissions,
-        );
+      : getAgentProvider(req.agentType).buildRemoteCommand(pathPart, {
+          resumeSessionRef: req.resumeSessionRef,
+          dangerouslySkipPermissions: req.dangerouslySkipPermissions,
+        });
     const bootstrapDelayMs = req.agentType === AGENT_TYPES.TERMINAL ? 0 : 60;
     const timer = setTimeout(() => {
       this.bootstrapTimers.delete(sessionId);
-      if (!remotePtyManager.has(sessionId)) return;
-      remotePtyManager.write(sessionId, command);
+      if (!sessionRuntimeRegistry.write(sessionId, command)) return;
 
       // R-5: Watch for docker exec errors within a 5-second window
       if (isContainer) {
@@ -981,42 +806,6 @@ class SessionManager {
       }
     }, bootstrapDelayMs);
     this.bootstrapTimers.set(sessionId, timer);
-  }
-
-  private getRemoteHostBootstrapCommand(
-    path: string,
-    agentType: string,
-    resumeSessionRef?: string,
-    dangerouslySkipPermissions?: boolean,
-  ): string {
-    const qPath = shellQuote(path);
-    if (agentType === AGENT_TYPES.TERMINAL) {
-      const cdCommand = remoteTerminalCdCommand(path);
-      return `printf '\\r\\033[2K'; ${cdCommand}; stty echo 2>/dev/null || true\r`;
-    }
-    if (agentType === AGENT_TYPES.CODEX) {
-      return `cd ${qPath} && ${READY_MARKER_CMD} && codex\r`;
-    }
-    if (agentType === AGENT_TYPES.OPENCODE) {
-      return `cd ${qPath} && ${READY_MARKER_CMD} && opencode\r`;
-    }
-    const skipFlag = dangerouslySkipPermissions
-      ? " --dangerously-skip-permissions"
-      : "";
-    if (resumeSessionRef?.trim()) {
-      return `cd ${qPath} && ${READY_MARKER_CMD} && claude --resume ${shellQuote(resumeSessionRef.trim())}${skipFlag}\r`;
-    }
-    return `cd ${qPath} && ${READY_MARKER_CMD} && claude${skipFlag}\r`;
-  }
-
-  private getRemoteDockerBootstrapCommand(
-    container: string,
-    workdir: string,
-    agentType: string,
-    resumeSessionRef?: string,
-  ): string {
-    const inner = dockerInnerCommand(workdir, agentType, resumeSessionRef);
-    return `docker exec -it ${shellQuote(container.trim())} /bin/bash -ilc ${shellQuote(inner)}\r`;
   }
 
   private static readonly DOCKER_ERROR_PATTERNS = [
@@ -1063,7 +852,7 @@ class SessionManager {
     };
 
     try {
-      unsub = remotePtyManager.onData(sessionId, onData);
+      unsub = sessionRuntimeRegistry.onData(sessionId, onData);
     } catch {
       // Session may not exist yet
       return;
@@ -1145,9 +934,7 @@ class SessionManager {
   }
 
   private async runGC(): Promise<void> {
-    const localIdle = ptyManager.getIdleSessions(GC_IDLE_MS);
-    const remoteIdle = remotePtyManager.getIdleSessions(GC_IDLE_MS);
-    const idleSessions = [...localIdle, ...remoteIdle];
+    const idleSessions = sessionRuntimeRegistry.getIdleSessions(GC_IDLE_MS);
     if (idleSessions.length === 0) return;
 
     console.log(

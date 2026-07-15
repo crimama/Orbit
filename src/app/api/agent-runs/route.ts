@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { agentRunLedger } from "@/server/agentRuns/agentRunLedger";
-import type { AgentRunStatus, CreateAgentRunRequest } from "@/lib/types";
+import type {
+  AgentRunStatus,
+  CreateAgentRunRequest,
+  ExecutionContextKind,
+  ExecutionContextSnapshot,
+} from "@/lib/types";
 
 const AGENT_RUN_STATUSES = [
   "running",
@@ -8,6 +13,12 @@ const AGENT_RUN_STATUSES = [
   "failed",
   "cancelled",
 ] as const satisfies readonly AgentRunStatus[];
+const EXECUTION_CONTEXT_KINDS = [
+  "local",
+  "ssh",
+  "docker",
+  "git-worktree",
+] as const satisfies readonly ExecutionContextKind[];
 
 function badRequest(error: string) {
   return NextResponse.json({ error }, { status: 400 });
@@ -47,6 +58,54 @@ function parseStatus(
   );
 }
 
+function parseNullableString(
+  body: Record<string, unknown>,
+  key: string,
+): string | null | NextResponse {
+  const value = body[key];
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") {
+    return badRequest(`${key} must be a string or null`);
+  }
+  return value.trim() || null;
+}
+
+function parseExecutionContextSnapshot(
+  value: unknown,
+): ExecutionContextSnapshot | undefined | NextResponse {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) {
+    return badRequest("contextSnapshot must be a JSON object");
+  }
+  const kind = value.kind;
+  if (
+    typeof kind !== "string" ||
+    !EXECUTION_CONTEXT_KINDS.includes(kind as ExecutionContextKind)
+  ) {
+    return badRequest("contextSnapshot.kind is invalid");
+  }
+  const path = value.path;
+  if (typeof path !== "string" || !path.trim()) {
+    return badRequest("contextSnapshot.path is required");
+  }
+  const sshConfigId = parseNullableString(value, "sshConfigId");
+  if (sshConfigId instanceof NextResponse) return sshConfigId;
+  const dockerContainer = parseNullableString(value, "dockerContainer");
+  if (dockerContainer instanceof NextResponse) return dockerContainer;
+  const worktreePath = parseNullableString(value, "worktreePath");
+  if (worktreePath instanceof NextResponse) return worktreePath;
+  const branch = parseNullableString(value, "branch");
+  if (branch instanceof NextResponse) return branch;
+  return {
+    kind: kind as ExecutionContextKind,
+    path: path.trim(),
+    sshConfigId,
+    dockerContainer,
+    ...(worktreePath ? { worktreePath } : {}),
+    ...(branch ? { branch } : {}),
+  };
+}
+
 function parseCreateBody(body: unknown): CreateAgentRunRequest | NextResponse {
   if (!isRecord(body)) {
     return badRequest("Request body must be a JSON object");
@@ -68,6 +127,13 @@ function parseCreateBody(body: unknown): CreateAgentRunRequest | NextResponse {
   if (typeof sessionId === "string" && !sessionId.trim()) {
     return badRequest("sessionId must be a non-empty string or null");
   }
+  const taskId = optionalString(body, "taskId");
+  if (taskId === undefined && "taskId" in body) {
+    return badRequest("taskId must be a string or null");
+  }
+  if (typeof taskId === "string" && !taskId.trim()) {
+    return badRequest("taskId must be a non-empty string or null");
+  }
   const runRef = optionalString(body, "runRef");
   if (
     (runRef === undefined && "runRef" in body) ||
@@ -86,13 +152,17 @@ function parseCreateBody(body: unknown): CreateAgentRunRequest | NextResponse {
   if (metadata !== undefined && !isRecord(metadata)) {
     return badRequest("metadata must be a JSON object");
   }
+  const contextSnapshot = parseExecutionContextSnapshot(body.contextSnapshot);
+  if (contextSnapshot instanceof NextResponse) return contextSnapshot;
 
   return {
     projectId,
     agentType,
     ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(taskId !== undefined ? { taskId } : {}),
     ...(runRef !== undefined && runRef !== null ? { runRef } : {}),
     ...(title !== undefined ? { title } : {}),
+    ...(contextSnapshot !== undefined ? { contextSnapshot } : {}),
     ...(metadata !== undefined ? { metadata } : {}),
   };
 }
@@ -107,6 +177,7 @@ export async function GET(request: Request) {
   const runs = await agentRunLedger.listRuns({
     projectId: searchParams.get("projectId") ?? undefined,
     sessionId: searchParams.get("sessionId") ?? undefined,
+    taskId: searchParams.get("taskId") ?? undefined,
     status,
     limit,
   });

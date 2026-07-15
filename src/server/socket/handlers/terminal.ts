@@ -5,6 +5,7 @@ import { sessionManager } from "@/server/session/sessionManager";
 import { compressIfNeeded, DeltaBatcher } from "@/server/ssh/deltaStream";
 import { tokenTracker } from "@/server/observability/tokenTracker";
 import { agentRunLedger } from "@/server/agentRuns/agentRunLedger";
+import { runStatusFromExitCode } from "@/server/agentRuns/runLifecycle";
 import type {
   SessionInfo,
   SessionNotification,
@@ -442,8 +443,15 @@ export function registerTerminalHandlers(
         .then(async (event) => {
           if (event) {
             const run = await agentRunLedger.ensureRunForSession(sessionId);
-            if (run)
-              await agentRunLedger.updateRun(run.id, { status: "completed" });
+            if (run) {
+              await agentRunLedger.updateRun(run.id, {
+                status: runStatusFromExitCode(exitCode),
+                metadata: {
+                  ...run.metadata,
+                  exitCode,
+                },
+              });
+            }
           }
         })
         .catch((err) => {
